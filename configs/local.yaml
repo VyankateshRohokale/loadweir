@@ -1,10 +1,12 @@
 listen: 127.0.0.1:8080
+# round_robin, least_connections or weighted_round_robin
 algorithm: round_robin
 log_level: info
 shutdown_timeout: 10s
 proxy:
   dial_timeout: 2s
   response_header_timeout: 10s
+# weight (default 1) is only used by weighted_round_robin
 backends:
   - {id: s1, url: "http://127.0.0.1:9001"}
   - {id: s2, url: "http://127.0.0.1:9002"}

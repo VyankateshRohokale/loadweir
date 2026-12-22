@@ -17,7 +17,7 @@ func TestParseAppliesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Listen != "127.0.0.1:8080" || cfg.Algorithm != RoundRobin || cfg.Proxy.DialTimeout != 2*time.Second {
+	if cfg.Listen != "127.0.0.1:8080" || cfg.Algorithm != "round_robin" || cfg.Proxy.DialTimeout != 2*time.Second || *cfg.Backends[0].Weight != 1 {
 		t.Errorf("defaults not applied: %+v", cfg)
 	}
 }
@@ -48,6 +48,7 @@ func TestParseRejectsBadConfig(t *testing.T) {
 		"unknown algorithm": {"algorithm: magic" + oneBackend, `unknown algorithm "magic"`},
 		"zero timeout":      {"shutdown_timeout: 0s" + oneBackend, "shutdown_timeout"},
 		"duplicate id":      {oneBackend + `  - {id: s1, url: "http://127.0.0.1:9002"}`, "duplicate id"},
+		"zero weight":       {`backends: [{id: a, url: "http://a:1", weight: 0}]`, "weight must be"},
 		"missing id":        {`backends: [{url: "http://a:1"}]`, "id must not be empty"},
 		"bad scheme":        {`backends: [{id: a, url: "ftp://a:1"}]`, "http://"},
 		"missing host":      {`backends: [{id: a, url: "http://:9001"}]`, "include a host"},

@@ -52,11 +52,15 @@ func run(ctx context.Context, configPath string, logOut io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("backend %s: %w", b.ID, err)
 		}
-		servers = append(servers, &pool.Server{ID: b.ID, URL: u})
+		servers = append(servers, &pool.Server{ID: b.ID, URL: u, Weight: *b.Weight})
 	}
 
+	picker, err := balancer.New(cfg.Algorithm)
+	if err != nil {
+		return err
+	}
 	srv := &http.Server{
-		Handler: proxy.New(pool.New(&balancer.RoundRobin{}, servers...), log, proxy.Options{
+		Handler: proxy.New(pool.New(picker, servers...), log, proxy.Options{
 			DialTimeout:           cfg.Proxy.DialTimeout,
 			ResponseHeaderTimeout: cfg.Proxy.ResponseHeaderTimeout,
 		}),

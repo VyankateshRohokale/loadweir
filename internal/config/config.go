@@ -11,10 +11,12 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/VyankateshRohokale/loadweir/internal/balancer"
 )
 
-// RoundRobin is the name of the round robin algorithm in the config file.
-const RoundRobin = "round_robin"
+// maxWeight only exists to catch typing mistakes.
+const maxWeight = 1000
 
 // Config is the whole config file.
 type Config struct {
@@ -36,13 +38,16 @@ type Proxy struct {
 type Backend struct {
 	ID  string `yaml:"id"`
 	URL string `yaml:"url"`
+	// Weight is a pointer so that "not set" (nil, meaning 1) can be told apart
+	// from an explicit 0, which is a mistake worth reporting.
+	Weight *int `yaml:"weight"`
 }
 
 // Default returns the values used for anything the file leaves out.
 func Default() Config {
 	return Config{
 		Listen:          "127.0.0.1:8080",
-		Algorithm:       RoundRobin,
+		Algorithm:       balancer.NameRoundRobin,
 		LogLevel:        slog.LevelInfo,
 		ShutdownTimeout: 10 * time.Second,
 		Proxy: Proxy{
@@ -72,6 +77,11 @@ func Parse(r io.Reader) (Config, error) {
 	if err := dec.Decode(&cfg); err != nil {
 		return Config{}, fmt.Errorf("parse config: %w", err)
 	}
+	for i := range cfg.Backends {
+		if cfg.Backends[i].Weight == nil {
+			cfg.Backends[i].Weight = new(1)
+		}
+	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, fmt.Errorf("invalid config: %w", err)
 	}
@@ -84,8 +94,8 @@ func (c Config) Validate() error {
 	if c.Listen == "" {
 		errs = append(errs, errors.New("listen must not be empty"))
 	}
-	if c.Algorithm != RoundRobin {
-		errs = append(errs, fmt.Errorf("unknown algorithm %q (want %q)", c.Algorithm, RoundRobin))
+	if _, err := balancer.New(c.Algorithm); err != nil {
+		errs = append(errs, err)
 	}
 	for name, d := range map[string]time.Duration{
 		"shutdown_timeout":              c.ShutdownTimeout,
@@ -109,6 +119,9 @@ func (c Config) Validate() error {
 		}
 		seen[b.ID] = true
 
+		if b.Weight != nil && (*b.Weight < 1 || *b.Weight > maxWeight) {
+			errs = append(errs, fmt.Errorf("backends[%d]: weight must be between 1 and %d", i, maxWeight))
+		}
 		if err := validateURL(b.URL); err != nil {
 			errs = append(errs, fmt.Errorf("backends[%d]: %w", i, err))
 		}
