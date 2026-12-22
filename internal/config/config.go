@@ -41,6 +41,7 @@ type Config struct {
 	Health          Health        `yaml:"health"`
 	Provision       Provision     `yaml:"provision"`
 	Autoscale       Autoscale     `yaml:"autoscale"`
+	Admin           Admin         `yaml:"admin"`
 	Faults          Faults        `yaml:"faults"`
 	Backends        []Backend     `yaml:"backends"` // only for kind: static
 }
@@ -71,6 +72,18 @@ type Autoscale struct {
 	UpCooldown   time.Duration `yaml:"up_cooldown"`
 	DownCooldown time.Duration `yaml:"down_cooldown"`
 	ReplaceAfter time.Duration `yaml:"replace_after"`
+}
+
+// Admin configures the dashboard, /metrics and the admin actions. The token for
+// admin actions is a secret, so it comes from the environment and not from here.
+type Admin struct {
+	// Listen is a separate address, so that it can stay private. If it is empty,
+	// everything is served under /_loadweir/ on the main address instead, for
+	// hosts that allow only one port.
+	Listen       string        `yaml:"listen"`
+	Demo         bool          `yaml:"demo"` // buttons that any visitor may use
+	LoadWorkers  int           `yaml:"load_workers"`
+	LoadDuration time.Duration `yaml:"load_duration"`
 }
 
 // Faults configures fault injection for local experiments. It is off unless
@@ -151,6 +164,11 @@ func Default() Config {
 			DownCooldown: 30 * time.Second,
 			ReplaceAfter: 10 * time.Second,
 		},
+		Admin: Admin{
+			Listen:       "127.0.0.1:9090",
+			LoadWorkers:  40,
+			LoadDuration: 20 * time.Second,
+		},
 		Faults: Faults{Record: "faults.jsonl"},
 	}
 }
@@ -228,6 +246,9 @@ func (c Config) Validate() error {
 	}
 	errs = append(errs, c.validateProvision()...)
 	errs = append(errs, c.validateAutoscale()...)
+	if err := c.validateAdmin(); err != nil {
+		errs = append(errs, err)
+	}
 	if err := c.validateFaults(); err != nil {
 		errs = append(errs, err)
 	}
@@ -316,6 +337,20 @@ func (c Config) validateAutoscale() []error {
 		errs = append(errs, errors.New("autoscale needs min_samples and replace_after above 0, and no negative cooldowns"))
 	}
 	return errs
+}
+
+func (c Config) validateAdmin() error {
+	a := c.Admin
+	if !a.Demo {
+		return nil
+	}
+	if c.Provision.Kind == KindStatic {
+		return errors.New("admin.demo needs provision.kind in_process or docker")
+	}
+	if a.LoadWorkers < 1 || a.LoadWorkers > 500 || a.LoadDuration <= 0 || a.LoadDuration > 5*time.Minute {
+		return errors.New("admin.load_workers must be between 1 and 500, and admin.load_duration at most 5m")
+	}
+	return nil
 }
 
 func (c Config) validateFaults() error {

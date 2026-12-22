@@ -26,10 +26,18 @@ type lb struct {
 	stopped chan error
 }
 
+// adminFor gives the admin server a free port unless yaml configures it.
+func adminFor(yaml string) string {
+	if strings.Contains(yaml, "admin:") {
+		return ""
+	}
+	return "\nadmin: {listen: '127.0.0.1:0'}\n"
+}
+
 func startLB(t *testing.T, yaml string) *lb {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(path, []byte("listen: 127.0.0.1:0\n"+yaml), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("listen: 127.0.0.1:0\n"+yaml+adminFor(yaml)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())

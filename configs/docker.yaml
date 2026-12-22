@@ -19,6 +19,9 @@ autoscale:
   up_cooldown: 5s
   down_cooldown: 30s      # load must also stay low this long
   replace_after: 10s      # then an unhealthy server is replaced
+admin:
+  listen: 127.0.0.1:9090  # dashboard and /metrics; keep it private
+  demo: true              # buttons that need no login, but are rate limited
 faults:
   listen: 127.0.0.1:8081
   record: faults.jsonl

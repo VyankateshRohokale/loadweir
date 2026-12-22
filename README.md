@@ -5,9 +5,10 @@ An HTTP load balancer in Go, built on the standard library. Work in progress.
 **Working now:** reverse proxy, round robin, least connections, smooth weighted
 round robin, in-flight counts, active and passive
 health checks, safe retries, graceful draining, in-process and Docker servers,
-autoscaling, local fault injection, YAML config, structured JSON logs, graceful shutdown.
+autoscaling, Prometheus metrics, a live dashboard, local
+fault injection, YAML config, structured JSON logs, graceful shutdown.
 
-**Planned:** Prometheus metrics, dashboard, benchmarks.
+**Planned:** benchmarks, live demo.
 
 ## Quick start
 
@@ -22,6 +23,34 @@ In another terminal, repeat this and watch the server change:
 ```sh
 curl http://127.0.0.1:8080/hello
 ```
+
+Then open <http://127.0.0.1:9090> for the dashboard and press **Send load**.
+
+## Dashboard, metrics and admin actions
+
+`admin.listen` serves three things on an address of their own:
+
+- `/`: the live dashboard
+- `/metrics`: Prometheus metrics, all starting with `loadweir_`
+- `/api/...`: what the dashboard uses
+
+| Action | Who can use it |
+|---|---|
+| Send load, kill a server | anyone, if `admin.demo` is true. One use at a time for all visitors together, and never the last healthy server |
+| Add a server, remove a server | only with the admin token |
+
+The token comes from an environment variable, never from a file in the repo.
+Without it, admin actions are off:
+
+```sh
+export LOADWEIR_ADMIN_TOKEN="$(openssl rand -hex 32)"
+```
+
+The token is sent as plain text, because TLS is out of scope. Keep
+`admin.listen` private, or put a TLS proxy or host in front of it.
+
+If a host allows only one port, set `admin.listen: ""`. Everything then moves to
+`/_loadweir/` on the main address, where visitors can also see the metrics.
 
 ## Where servers come from
 

@@ -66,6 +66,8 @@ func TestParseRejectsBadConfig(t *testing.T) {
 		"count outside":     {"{provision: {kind: in_process, count: 1}, autoscale: {enabled: true}}", "provision.count"},
 		"would flap":        {"{provision: {kind: in_process}, autoscale: {enabled: true, min: 1, down_in_flight: 5}}", "flap"},
 		"p95 crossed":       {"{provision: {kind: in_process}, autoscale: {enabled: true, down_p95: 1s}}", "down_p95"},
+		"demo on static":    {"admin: {demo: true}" + oneBackend, "admin.demo"},
+		"huge demo load":    {"{provision: {kind: in_process}, admin: {demo: true, load_workers: 9999}}", "load_workers"},
 		"missing id":        {`backends: [{url: "http://a:1"}]`, "id must not be empty"},
 		"bad scheme":        {`backends: [{id: a, url: "ftp://a:1"}]`, "http://"},
 		"missing host":      {`backends: [{id: a, url: "http://:9001"}]`, "include a host"},
