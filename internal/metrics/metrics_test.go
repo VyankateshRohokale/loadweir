@@ -24,7 +24,7 @@ func TestMetrics(t *testing.T) {
 	p := pool.New(&balancer.RoundRobin{}, a, b)
 	p.MarkHealthy(a)
 	p.Acquire()
-	m := New(p)
+	m := New(p, func() int64 { return 7 })
 	log := logging.New(io.Discard, slog.LevelError, m.Observe)
 
 	done := func(server string, status int, abortedBy string) {
@@ -47,6 +47,7 @@ func TestMetrics(t *testing.T) {
 		`loadweir_request_duration_seconds_bucket{le="0.025"} 0`,
 		`loadweir_request_duration_seconds_bucket{le="0.05"} 4`,
 		`loadweir_retries_total 1`,
+		`loadweir_log_lines_dropped_total 7`,
 		`loadweir_scaling_events_total{action="up"} 1`,
 		`loadweir_scaling_events_total{action="down"} 0`,
 		`loadweir_server_requests_total{server="a"} 2`,

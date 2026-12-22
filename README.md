@@ -167,6 +167,17 @@ Set `algorithm` in the config file.
 - Retries have a per-request limit but no overall budget, so a wide outage can
   multiply traffic by up to `1 + max_retries`.
 
+## Logging
+
+One JSON object per line on standard output. Requests never wait for the log: lines go
+into a queue in memory (at most 8,192 lines or 8 MiB) and one goroutine writes them.
+
+- If the queue is full, new lines are dropped, not the requests. They are counted in
+  `loadweir_log_lines_dropped_total`, and a `log_lines_dropped` line marks the gap.
+- Metrics and the dashboard count events before the queue, so they stay exact.
+- On shutdown the queue is flushed for at most 2 s.
+- The tradeoff: a crash or `kill -9` can lose the lines that are still in the queue.
+
 ## Benchmarks
 
 Method, rules and limits: [`bench/README.md`](bench/README.md). Tables and raw data of

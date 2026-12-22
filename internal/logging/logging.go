@@ -29,6 +29,7 @@ const (
 	EventServerRemoved     = "server_removed"
 	EventDrainStarted      = "drain_started"
 	EventDrainFinished     = "drain_finished"
+	EventLogLinesDropped   = "log_lines_dropped"
 	EventAdminAction       = "admin_action"
 	EventEjectionSkipped   = "ejection_skipped"
 )

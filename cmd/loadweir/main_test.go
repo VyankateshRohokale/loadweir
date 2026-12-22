@@ -21,6 +21,7 @@ import (
 type lb struct {
 	url     string
 	logs    *logtest.Buffer
+	out     io.Writer // where the log is written; normally logs
 	stop    context.CancelFunc
 	stopped chan error
 }
@@ -35,6 +36,11 @@ func adminFor(yaml string) string {
 
 func startLB(t *testing.T, yaml string) *lb {
 	t.Helper()
+	return startLBWith(t, yaml, func(*lb) {})
+}
+
+func startLBWith(t *testing.T, yaml string, change func(*lb)) *lb {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte("listen: 127.0.0.1:0\n"+yaml+adminFor(yaml)), 0o600); err != nil {
 		t.Fatal(err)
@@ -42,7 +48,9 @@ func startLB(t *testing.T, yaml string) *lb {
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	l := &lb{logs: &logtest.Buffer{}, stop: cancel, stopped: make(chan error, 1)}
-	go func() { l.stopped <- run(ctx, path, l.logs) }()
+	l.out = l.logs
+	change(l)
+	go func() { l.stopped <- run(ctx, path, l.out) }()
 	l.url = fmt.Sprintf("http://%v/", l.logs.WaitFor(t, "started")["address"])
 	return l
 }

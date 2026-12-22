@@ -40,6 +40,9 @@ func main() {
 	}
 }
 
+// logFlushTimeout limits how long a stuck log can delay the exit.
+const logFlushTimeout = 2 * time.Second
+
 // run starts the load balancer and blocks until ctx is canceled. It is separate
 // from main so tests can call it, and so deferred calls always run. Deferred
 // calls run last to first, so everything stops in the reverse order of starting.
@@ -57,8 +60,14 @@ func run(ctx context.Context, configPath string, logOut io.Writer) error {
 		return err
 	}
 	p := pool.New(picker)
-	stats, history := metrics.New(p), dashboard.NewHistory(p)
-	log := logging.New(logOut, cfg.LogLevel, stats.Observe, history.Observe)
+	queue := logging.NewQueue(logOut)
+	defer func() { // the first defer, so the last to run: everything else may still log
+		if left := queue.Close(logFlushTimeout); left > 0 {
+			fmt.Fprintf(os.Stderr, "loadweir: %d log lines were not written\n", left)
+		}
+	}()
+	stats, history := metrics.New(p, queue.Dropped), dashboard.NewHistory(p)
+	log := logging.New(queue, cfg.LogLevel, stats.Observe, history.Observe)
 	checker := health.New(p, log, health.Options(cfg.Health))
 	latency := autoscale.NewLatency(cfg.Autoscale.Window)
 

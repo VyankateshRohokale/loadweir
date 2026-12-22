@@ -35,8 +35,8 @@ type Metrics struct {
 	seen map[string]bool
 }
 
-// New returns the metrics for p.
-func New(p *pool.Pool) *Metrics {
+// New returns the metrics for p. droppedLines returns how many log lines were lost.
+func New(p *pool.Pool, droppedLines func() int64) *Metrics {
 	counter := func(name, help string, labels ...string) *prometheus.CounterVec {
 		return prometheus.NewCounterVec(prometheus.CounterOpts{Name: name, Help: help}, labels)
 	}
@@ -65,7 +65,10 @@ func New(p *pool.Pool) *Metrics {
 	// Our own registry holds only what is listed here, unlike the global default.
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(m.requests, m.duration, m.retries, m.scaling, m.serverRequests,
-		m.serverErrors, m.serverLatency, m.healthChanges, poolCollector{p}, collectors.NewGoCollector())
+		m.serverErrors, m.serverLatency, m.healthChanges, poolCollector{p}, collectors.NewGoCollector(),
+		prometheus.NewCounterFunc(prometheus.CounterOpts{
+			Name: "loadweir_log_lines_dropped_total", Help: "Log lines lost because the log could not be written fast enough.",
+		}, func() float64 { return float64(droppedLines()) }))
 	m.handler = promhttp.HandlerFor(reg, promhttp.HandlerOpts{})
 	return m
 }
