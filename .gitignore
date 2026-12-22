@@ -1,0 +1,6 @@
+/bin/
+*.log
+*.test
+*.out
+.env
+.env.*
