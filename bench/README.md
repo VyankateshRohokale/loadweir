@@ -29,6 +29,8 @@ demo image to include Docker in `scaleup`.
   windows of 0.25 s. A window is bad if any request failed or if its p95 is over
   1.5 times the p95 from before the failure. Recovery is the end of the last bad
   window before 3 good seconds in a row; 0 means that no window was bad.
+- Recovery time looks at p95, so it can miss a few very slow requests. "Took over
+  1 s" counts those. (Added after a trial run, whose results were discarded.)
 - **Scale-up time** goes from the jump in load to the start of the first request
   that the new server handled.
 - "Not sent" counts requests that k6 was too busy to send. If it is not 0, the

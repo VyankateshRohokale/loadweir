@@ -220,12 +220,12 @@ def failures(work, runs, duration):
                 with Lab(work) as lab:
                     servers = [lab.backend(n) for n in (1, 2, 3)]
                     lab.balancer(config)
-                    k6 = lab.k6(records=True, RATE=rate, WARMUP=2, DURATION=before + after)
+                    k6 = lab.k6(records=True, CLIENTS=1500, RATE=rate, WARMUP=2, DURATION=before + after)
                     begin = time.time()
                     time.sleep(2 + before)
                     servers[1].send_signal(sig)
                     fault_at = time.time()
-                    lab.finish(k6, before + after)
+                    not_sent = lab.finish(k6, before + after)["not_sent"]
                     rows = lab.records()
                     detected = next((timestamp(e) - fault_at for e in lab.log_events()
                                      if e["event"] == "health_changed" and e["server_id"] == "s2"
@@ -238,6 +238,7 @@ def failures(work, runs, duration):
                      {"rate": rate, "seconds_before": before, "seconds_after": after, "config": config},
                      {"recovery_s": seconds, "marked_unhealthy_after_s": detected, "retries": retries,
                       "requests_after_fault": len(later), "failed_after_fault": sum(r[2] != 200 for r in later),
+                      "over_1s_total": sum(r[1] > 1 for r in rows), "not_sent": not_sent,
                       "p95_before_ms": percentile([r[1] for r in rows if r[0] < fault_at], 95) * 1000,
                       "p95_limit_ms": limit * 1000, "max_after_ms": max(r[1] for r in later) * 1000},
                      rows, fault_at)
@@ -246,17 +247,20 @@ def failures(work, runs, duration):
 def scaleup(work, runs, duration):
     """Load jumps from 200 to 1,200 requests per second. Two servers can do 1,000."""
     before, after = 5, 30
-    kinds = ["in_process"] + (["docker"] if os.environ.get("LOADWEIR_TEST_IMAGE") else [])
+    image = os.environ.get("LOADWEIR_TEST_IMAGE")
+    kinds = ["in_process"] + (["docker"] if image else [])
     for run in range(1, runs + 1):
         for kind in kinds:
+            image_option = f", image: {image}" if kind == "docker" else ""
             config = f"""algorithm: least_connections
-provision: {{kind: {kind}, count: 2, service_time: 20ms, max_concurrent: 10}}
+provision: {{kind: {kind}, count: 2, service_time: 20ms, max_concurrent: 10{image_option}}}
 autoscale: {{enabled: true, min: 2, max: 6, up_in_flight: 8, up_p95: 200ms, down_in_flight: 3,
   down_p95: 100ms, up_cooldown: 5s, down_cooldown: 30s, replace_after: 10s}}
 """
             with Lab(work) as lab:
                 lab.balancer(config)
-                lab.finish(lab.k6(records=True, RATE=200, STEP=1200, WARMUP=before, DURATION=after), after)
+                k6 = lab.k6(records=True, CLIENTS=1000, RATE=200, STEP=1200, WARMUP=before, DURATION=after)
+                not_sent = lab.finish(k6, after)["not_sent"]
                 rows = lab.records()
                 events = list(lab.log_events())
             # The jump is the first moment with far more than 200 requests per second.
@@ -272,7 +276,7 @@ autoscale: {{enabled: true, min: 2, max: 6, up_in_flight: 8, up_p95: 200ms, down
                  {"decision_s": decided[0] if decided else None, "new_server_first_request_s": first,
                   "latency_normal_again_s": seconds, "p95_limit_ms": limit * 1000,
                   "servers_added": len(decided), "requests_after_jump": len(later),
-                  "failed_after_jump": sum(r[2] != 200 for r in later),
+                  "failed_after_jump": sum(r[2] != 200 for r in later), "not_sent": not_sent,
                   "max_after_ms": max(r[1] for r in later) * 1000},
                  rows, jump)
 
@@ -312,10 +316,12 @@ def report():
                                      ("Errors %", "error_rate", 100, 2), ("Not sent", "not_sent", 1, 0)],
         ("failures",): [("Recovery s", "recovery_s", 1, 2), ("Marked unhealthy s", "marked_unhealthy_after_s", 1, 2),
                         ("Failed", "failed_after_fault", 1, 0), ("Requests", "requests_after_fault", 1, 0),
-                        ("Retries", "retries", 1, 0), ("Slowest ms", "max_after_ms", 1, 0)],
+                        ("Retries", "retries", 1, 0), ("Took over 1 s", "over_1s_total", 1, 0),
+                        ("Slowest ms", "max_after_ms", 1, 0), ("Not sent", "not_sent", 1, 0)],
         ("scaleup",): [("Decision s", "decision_s", 1, 2), ("First request on new server s", "new_server_first_request_s", 1, 2),
                        ("Latency normal again s", "latency_normal_again_s", 1, 2), ("Servers added", "servers_added", 1, 0),
-                       ("Failed", "failed_after_jump", 1, 0), ("Requests", "requests_after_jump", 1, 0)],
+                       ("Failed", "failed_after_jump", 1, 0), ("Requests", "requests_after_jump", 1, 0),
+                       ("Not sent", "not_sent", 1, 0)],
     }
     lines = ["# Benchmark results", "", "Written by `run.py report`; do not edit. Each cell is the median run, then the",
              "lowest and highest run in brackets. The files next to this one hold every run.", ""]

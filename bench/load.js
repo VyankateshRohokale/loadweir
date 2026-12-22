@@ -3,6 +3,7 @@
 //
 //   MODE=rate   send RATE requests per second, whether or not replies are slow
 //   MODE=max    CLIENTS clients send as fast as they get replies
+//   CLIENTS=n   clients that are ready from the start; k6 is slow to add more later
 //   STEP=n      after the warm-up, change from RATE to n requests per second
 import http from 'k6/http';
 
@@ -19,7 +20,7 @@ function scenario(phase, start, seconds, perSecond) {
   }
   // A fixed rate, because clients that wait for a slow server send less and so
   // hide the problem ("coordinated omission").
-  return { executor: 'constant-arrival-rate', rate: perSecond, timeUnit: '1s', preAllocatedVUs: 300, maxVUs: 1500, ...common };
+  return { executor: 'constant-arrival-rate', rate: perSecond, timeUnit: '1s', preAllocatedVUs: Number(env('CLIENTS', 300)), maxVUs: 1500, ...common };
 }
 
 export const options = {
