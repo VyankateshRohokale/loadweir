@@ -1,0 +1,11 @@
+{
+ "cpu": "12th Gen Intel(R) Core(TM) i5-12450H",
+ "logical_cpus": 12,
+ "memory_gib": 7.6,
+ "system": "Linux 6.18.58.1-microsoft-standard-WSL2",
+ "go": "go version go1.27.5 linux/amd64",
+ "k6": "k6 v2.4.0 (commit/dd9395906d, go1.26.11, linux/amd64)",
+ "commit": "a5d57df4f109ff5b658708d958bde0637c0396b8",
+ "uncommitted_code": false,
+ "date": "2026-12-22"
+}

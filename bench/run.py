@@ -404,6 +404,7 @@ def main():
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--duration", type=int, default=15, help="measured seconds for algorithms and overhead")
     parser.add_argument("--out", default="latest", help="folder inside results/")
+    parser.add_argument("--work", help="folder for logs and other working files; /dev/shm keeps them in memory")
     args = parser.parse_args()
     global RESULTS
     RESULTS = HERE / "results" / args.out
@@ -414,7 +415,7 @@ def main():
                 raise SystemExit(f"{tool} is not installed")
         RESULTS.mkdir(parents=True, exist_ok=True)
         (RESULTS / "machine.json").write_text(json.dumps(machine(), indent=1) + "\n")
-        with tempfile.TemporaryDirectory(prefix="loadweir-bench-") as folder:
+        with tempfile.TemporaryDirectory(prefix="loadweir-bench-", dir=args.work) as folder:
             work = pathlib.Path(folder)
             subprocess.run(["go", "build", "-o", work, "./cmd/loadweir", "./cmd/demobackend"], check=True, cwd=HERE.parent)
             for name in chosen:

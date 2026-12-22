@@ -1,0 +1,25 @@
+{
+ "benchmark": "freeze-least_connections-new",
+ "run": 3,
+ "conditions": {
+  "seed": 20261222,
+  "delay_s": 1.0350008787959333,
+  "point_in_check_cycle_s": 1.0351011753082275,
+  "commit": "see machine.json",
+  "rate": 300,
+  "config": "algorithm: least_connections\nbackends:\n  - {id: s1, url: 'http://127.0.0.1:9001', weight: 1}\n  - {id: s2, url: 'http://127.0.0.1:9002', weight: 1}\n  - {id: s3, url: 'http://127.0.0.1:9003', weight: 1}\n"
+ },
+ "result": {
+  "recovery_s": 0.0,
+  "removed_after_s": 3.9922139644622803,
+  "removed_by": "passive",
+  "over_1s_total": 8,
+  "slowest_ms": 2021.798393,
+  "failed": 0,
+  "requests": 6078,
+  "requests_after_fault": 4567,
+  "retries": 8,
+  "not_sent": 0,
+  "p95_limit_ms": 32.469549
+ }
+}
