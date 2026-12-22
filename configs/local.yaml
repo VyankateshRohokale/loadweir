@@ -6,6 +6,14 @@ shutdown_timeout: 10s
 proxy:
   dial_timeout: 2s
   response_header_timeout: 10s
+  max_retries: 2                 # other servers to try; only for safe requests
+health:                          # thresholds count results in a row
+  path: /healthz
+  interval: 2s
+  timeout: 1s
+  failure_threshold: 3           # failed checks before a server is unhealthy
+  recovery_threshold: 2          # passed checks before it is healthy again
+  passive_failure_threshold: 5   # failed client requests before it is unhealthy
 # weight (default 1) is only used by weighted_round_robin
 backends:
   - {id: s1, url: "http://127.0.0.1:9001"}

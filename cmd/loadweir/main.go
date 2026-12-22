@@ -18,6 +18,7 @@ import (
 
 	"github.com/VyankateshRohokale/loadweir/internal/balancer"
 	"github.com/VyankateshRohokale/loadweir/internal/config"
+	"github.com/VyankateshRohokale/loadweir/internal/health"
 	"github.com/VyankateshRohokale/loadweir/internal/logging"
 	"github.com/VyankateshRohokale/loadweir/internal/pool"
 	"github.com/VyankateshRohokale/loadweir/internal/proxy"
@@ -59,11 +60,14 @@ func run(ctx context.Context, configPath string, logOut io.Writer) error {
 	if err != nil {
 		return err
 	}
+	p := pool.New(picker, servers...)
+	checker := health.New(p, log, health.Options(cfg.Health))
+	// Check once before listening, so the first clients do not get a 503.
+	checker.CheckAll(ctx)
+	go checker.Run(ctx)
+
 	srv := &http.Server{
-		Handler: proxy.New(pool.New(picker, servers...), log, proxy.Options{
-			DialTimeout:           cfg.Proxy.DialTimeout,
-			ResponseHeaderTimeout: cfg.Proxy.ResponseHeaderTimeout,
-		}),
+		Handler:           proxy.New(p, checker, log, proxy.Options(cfg.Proxy)),
 		ReadHeaderTimeout: 5 * time.Second, // stops clients that send headers very slowly
 		IdleTimeout:       2 * time.Minute,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelError),

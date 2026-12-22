@@ -25,18 +25,35 @@ const statusClientClosed = 499
 
 var errNoServer = errors.New("no server available")
 
-// Options holds the backend timeouts.
+// Options holds the settings for sending requests to backends.
 type Options struct {
 	DialTimeout           time.Duration
 	ResponseHeaderTimeout time.Duration
+	MaxRetries            int // other servers to try after the first one fails
 }
 
-// requestInfo collects facts about one request for its log line. Only the
-// goroutine serving that request touches it, so it needs no lock.
+// Reporter is told how each request to a server turned out. Results that say
+// nothing about the server, such as the client leaving, are not reported.
+type Reporter interface {
+	ReportRequest(s *pool.Server, ok bool)
+}
+
+// requestInfo collects facts about one request. Only the goroutine serving that
+// request touches it, so it needs no lock.
 type requestInfo struct {
 	id       string
-	serverID string
-	release  func() // tells the pool that this request is over
+	server   *pool.Server // the latest server tried; nil if there was none
+	release  func()       // tells the pool that the latest attempt is over
+	attempts int
+	status   int   // the server's response status; 0 if it did not respond
+	bodyErr  error // set if the server failed while sending the body
+}
+
+func (i *requestInfo) serverID() string {
+	if i.server == nil {
+		return ""
+	}
+	return i.server.ID
 }
 
 // infoKey is a private type, so no other package can clash with this key.
@@ -48,7 +65,7 @@ func infoFrom(ctx context.Context) *requestInfo {
 }
 
 // New returns a handler that forwards every request to a server from p.
-func New(p *pool.Pool, log *slog.Logger, opts Options) http.Handler {
+func New(p *pool.Pool, health Reporter, log *slog.Logger, opts Options) http.Handler {
 	rp := &httputil.ReverseProxy{
 		// Rewrite drops any X-Forwarded-* headers the client sent, so a client
 		// cannot fake its address. SetXForwarded then adds the real ones.
@@ -56,7 +73,9 @@ func New(p *pool.Pool, log *slog.Logger, opts Options) http.Handler {
 			r.SetXForwarded()
 			r.Out.Header.Set(RequestIDHeader, infoFrom(r.In.Context()).id)
 		},
-		Transport: &balancedTransport{pool: p, next: newTransport(opts)},
+		Transport: &balancedTransport{
+			pool: p, health: health, log: log, maxRetries: opts.MaxRetries, next: newTransport(opts),
+		},
 		ModifyResponse: func(res *http.Response) error {
 			res.Header.Del(RequestIDHeader) // ours is already set; avoid two
 			return nil
@@ -65,13 +84,13 @@ func New(p *pool.Pool, log *slog.Logger, opts Options) http.Handler {
 			info, status := infoFrom(r.Context()), statusFor(r, err)
 			if status != statusClientClosed {
 				log.Error(logging.EventUpstreamError,
-					"request_id", info.id, "server_id", info.serverID, "error", err.Error())
+					"request_id", info.id, "server_id", info.serverID(), "error", err.Error())
 			}
 			http.Error(w, http.StatusText(status), status)
 		},
 		ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelError),
 	}
-	return withRequestLog(rp, log)
+	return withRequestLog(rp, health, log)
 }
 
 // statusFor turns a forwarding error into the status code the client sees.
@@ -89,28 +108,6 @@ func statusFor(r *http.Request, err error) int {
 	}
 }
 
-// balancedTransport picks a server, then lets next do the HTTP work.
-type balancedTransport struct {
-	pool *pool.Pool
-	next http.RoundTripper
-}
-
-// RoundTrip implements http.RoundTripper.
-func (t *balancedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	s, release, ok := t.pool.Acquire()
-	if !ok {
-		return nil, errNoServer
-	}
-	info := infoFrom(req.Context())
-	info.serverID, info.release = s.ID, release
-
-	// A RoundTripper must not change the request it is given, so use a copy.
-	out := req.Clone(req.Context())
-	out.URL.Scheme = s.URL.Scheme
-	out.URL.Host = s.URL.Host
-	return t.next.RoundTrip(out)
-}
-
 func newTransport(opts Options) *http.Transport {
 	return &http.Transport{
 		DialContext: (&net.Dialer{Timeout: opts.DialTimeout, KeepAlive: 30 * time.Second}).DialContext,
@@ -126,34 +123,45 @@ func newTransport(opts Options) *http.Transport {
 	}
 }
 
-// withRequestLog gives each request an ID and logs one line when it ends.
-func withRequestLog(next http.Handler, log *slog.Logger) http.Handler {
+// withRequestLog gives each request an ID. When the request ends, however it
+// ends, it frees the server, reports the result and logs one line.
+func withRequestLog(next http.Handler, health Reporter, log *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		info := &requestInfo{id: rand.Text(), release: func() {}}
 		w.Header().Set(RequestIDHeader, info.id)
 		rec := &recorder{ResponseWriter: w}
 
-		// If the backend dies partway through a body, ReverseProxy panics on
-		// purpose to cut the client off. Deferring means that is logged too.
+		// If a body is cut short, ReverseProxy panics on purpose to disconnect
+		// the client. A deferred function still runs, so nothing is missed.
 		finished := false
 		defer func() {
+			// Release here and not in RoundTrip, which returns as soon as the
+			// headers arrive, while the server is still busy sending the body.
+			info.release()
+
+			abortedBy := ""
+			switch {
+			case info.bodyErr != nil:
+				abortedBy = "server"
+				health.ReportRequest(info.server, false)
+			case !finished:
+				abortedBy = "client"
+			case info.status != 0:
+				health.ReportRequest(info.server, info.status < 500)
+			}
+
 			log.Info(logging.EventRequestCompleted,
 				"request_id", info.id,
 				"method", r.Method,
 				"path", r.URL.Path, // no query string: it may hold secrets
-				"server_id", info.serverID,
+				"server_id", info.serverID(),
+				"attempts", info.attempts,
 				"status", rec.status,
 				"bytes", rec.bytes,
-				"aborted", !finished,
+				"aborted_by", abortedBy,
 				logging.Milliseconds("duration_ms", time.Since(start)))
 		}()
-
-		// Release only when the handler ends. RoundTrip returns as soon as the
-		// headers arrive, but the server is still busy sending the body. A defer
-		// also covers errors, panics, client disconnects and WebSockets.
-		// info.release is read when the defer runs, after RoundTrip has set it.
-		defer func() { info.release() }()
 
 		next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), infoKey{}, info)))
 		finished = true

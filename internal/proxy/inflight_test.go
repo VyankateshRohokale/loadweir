@@ -26,7 +26,7 @@ func TestInFlightCoversTheBody(t *testing.T) {
 		_ = http.NewResponseController(w).Flush()
 		<-release
 	}))
-	proxy, logs, p := startProxyPool(t, backend.URL)
+	proxy, logs, p, _ := startProxyPool(t, backend.URL)
 
 	res, err := http.Get(proxy) // returns once the headers have arrived
 	if err != nil {
@@ -38,7 +38,7 @@ func TestInFlightCoversTheBody(t *testing.T) {
 	}
 	close(release)
 	_, _ = io.Copy(io.Discard, res.Body)
-	logs.waitFor(t, logging.EventRequestCompleted)
+	logs.WaitFor(t, logging.EventRequestCompleted)
 	if got := inFlight(p); got != 0 {
 		t.Errorf("in flight after body = %d, want 0", got)
 	}
@@ -70,12 +70,12 @@ func TestInFlightIsReleasedOnFailure(t *testing.T) {
 	}
 	for name, h := range tests {
 		t.Run(name, func(t *testing.T) {
-			proxy, logs, p := startProxyPool(t, start(t, h).URL)
+			proxy, logs, p, _ := startProxyPool(t, start(t, h).URL)
 			if res, err := http.Get(proxy); err == nil {
 				_, _ = io.Copy(io.Discard, res.Body)
 				_ = res.Body.Close()
 			}
-			logs.waitFor(t, logging.EventRequestCompleted)
+			logs.WaitFor(t, logging.EventRequestCompleted)
 			if got := inFlight(p); got != 0 {
 				t.Errorf("in flight = %d, want 0", got)
 			}
@@ -89,12 +89,12 @@ func TestInFlightIsReleasedWhenClientLeaves(t *testing.T) {
 		cancel()
 		<-r.Context().Done()
 	}))
-	proxy, logs, p := startProxyPool(t, backend.URL)
+	proxy, logs, p, _ := startProxyPool(t, backend.URL)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, proxy, nil)
 	if res, err := http.DefaultClient.Do(req); err == nil {
 		_ = res.Body.Close()
 	}
-	logs.waitFor(t, logging.EventRequestCompleted)
+	logs.WaitFor(t, logging.EventRequestCompleted)
 	if got := inFlight(p); got != 0 {
 		t.Errorf("in flight = %d, want 0", got)
 	}
@@ -112,7 +112,7 @@ func TestUpgradedConnection(t *testing.T) {
 		_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n")
 		_, _ = io.Copy(conn, rw)
 	}))
-	proxy, logs, p := startProxyPool(t, backend.URL)
+	proxy, logs, p, _ := startProxyPool(t, backend.URL)
 	u, _ := url.Parse(proxy)
 	conn, err := net.Dial("tcp", u.Host)
 	if err != nil {
@@ -139,7 +139,7 @@ func TestUpgradedConnection(t *testing.T) {
 		t.Errorf("in flight while open = %d, want 1", got)
 	}
 	_ = conn.Close()
-	if line := logs.waitFor(t, logging.EventRequestCompleted); line["status"] != 101.0 {
+	if line := logs.WaitFor(t, logging.EventRequestCompleted); line["status"] != 101.0 {
 		t.Errorf("status = %v, want 101", line["status"])
 	}
 	if got := inFlight(p); got != 0 {

@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -17,38 +16,30 @@ import (
 
 	"github.com/VyankateshRohokale/loadweir/internal/balancer"
 	"github.com/VyankateshRohokale/loadweir/internal/logging"
+	"github.com/VyankateshRohokale/loadweir/internal/logging/logtest"
 	"github.com/VyankateshRohokale/loadweir/internal/pool"
 )
 
-// logBuffer is a buffer that is safe to write and read from different goroutines.
-type logBuffer struct {
+// reports records what the proxy says about each server, for example "a:ok".
+type reports struct {
 	mu  sync.Mutex
-	buf bytes.Buffer
+	got []string
 }
 
-func (b *logBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-// waitFor returns the first log line with the given event. The line is written
-// just after the client gets its response, so the test may have to wait.
-func (b *logBuffer) waitFor(t *testing.T, event string) map[string]any {
-	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-		b.mu.Lock()
-		text := b.buf.String()
-		b.mu.Unlock()
-		for line := range strings.Lines(text) {
-			var m map[string]any
-			if json.Unmarshal([]byte(line), &m) == nil && m["event"] == event {
-				return m
-			}
-		}
+func (r *reports) ReportRequest(s *pool.Server, ok bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	result := ":failed"
+	if ok {
+		result = ":ok"
 	}
-	t.Fatalf("no %q event in the log", event)
-	return nil
+	r.got = append(r.got, s.ID+result)
+}
+
+func (r *reports) String() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return strings.Join(r.got, " ")
 }
 
 func start(t *testing.T, h http.Handler) *httptest.Server {
@@ -58,13 +49,13 @@ func start(t *testing.T, h http.Handler) *httptest.Server {
 	return s
 }
 
-func startProxy(t *testing.T, backends ...string) (string, *logBuffer) {
+func startProxy(t *testing.T, backends ...string) (string, *logtest.Buffer) {
 	t.Helper()
-	proxyURL, logs, _ := startProxyPool(t, backends...)
+	proxyURL, logs, _, _ := startProxyPool(t, backends...)
 	return proxyURL, logs
 }
 
-func startProxyPool(t *testing.T, backends ...string) (string, *logBuffer, *pool.Pool) {
+func startProxyPool(t *testing.T, backends ...string) (string, *logtest.Buffer, *pool.Pool, *reports) {
 	t.Helper()
 	var servers []*pool.Server
 	for i, raw := range backends {
@@ -74,11 +65,14 @@ func startProxyPool(t *testing.T, backends ...string) (string, *logBuffer, *pool
 		}
 		servers = append(servers, &pool.Server{ID: string(rune('a' + i)), URL: u})
 	}
-	logs := &logBuffer{}
 	p := pool.New(&balancer.RoundRobin{}, servers...)
-	h := New(p, logging.New(logs, slog.LevelInfo),
-		Options{DialTimeout: time.Second, ResponseHeaderTimeout: 200 * time.Millisecond})
-	return start(t, h).URL, logs, p
+	for _, s := range servers {
+		p.MarkHealthy(s)
+	}
+	logs, rep := &logtest.Buffer{}, &reports{}
+	h := New(p, rep, logging.New(logs, slog.LevelInfo),
+		Options{DialTimeout: time.Second, ResponseHeaderTimeout: 200 * time.Millisecond, MaxRetries: 2})
+	return start(t, h).URL, logs, p, rep
 }
 
 func get(t *testing.T, url string) (status int, body string) {
@@ -145,11 +139,11 @@ func TestRequestAndResponsePassThrough(t *testing.T) {
 	}
 
 	ids := res.Header.Values(RequestIDHeader)
-	line := logs.waitFor(t, logging.EventRequestCompleted)
+	line := logs.WaitFor(t, logging.EventRequestCompleted)
 	if len(ids) != 1 || ids[0] != in.Header.Get(RequestIDHeader) || line["request_id"] != ids[0] {
 		t.Errorf("request IDs differ: client %v, backend %q, log %v", ids, in.Header.Get(RequestIDHeader), line["request_id"])
 	}
-	if line["server_id"] != "a" || line["status"] != 418.0 || line["bytes"] != 5.0 || line["aborted"] != false {
+	if line["server_id"] != "a" || line["status"] != 418.0 || line["bytes"] != 5.0 || line["aborted_by"] != "" {
 		t.Errorf("unexpected log line: %v", line)
 	}
 	if s, _ := json.Marshal(line); strings.Contains(string(s), "secret") {
@@ -178,7 +172,7 @@ func TestFailuresBecomeStatusCodes(t *testing.T) {
 			if status, _ := get(t, proxy); status != tc.want {
 				t.Errorf("status = %d, want %d", status, tc.want)
 			}
-			logs.waitFor(t, logging.EventUpstreamError)
+			logs.WaitFor(t, logging.EventUpstreamError)
 		})
 	}
 }
@@ -195,12 +189,10 @@ func TestClientDisconnectIsNotAnUpstreamError(t *testing.T) {
 		_ = res.Body.Close()
 		t.Fatal("expected the request to be canceled")
 	}
-	if line := logs.waitFor(t, logging.EventRequestCompleted); line["status"] != 499.0 {
+	if line := logs.WaitFor(t, logging.EventRequestCompleted); line["status"] != 499.0 {
 		t.Errorf("status = %v, want 499", line["status"])
 	}
-	logs.mu.Lock()
-	defer logs.mu.Unlock()
-	if strings.Contains(logs.buf.String(), logging.EventUpstreamError) {
+	if len(logs.Find(logging.EventUpstreamError)) > 0 {
 		t.Error("a client disconnect was blamed on the backend")
 	}
 }
@@ -221,8 +213,8 @@ func TestBackendDyingMidBodyIsLoggedAsAborted(t *testing.T) {
 	if err == nil {
 		t.Error("client was not told that the body is incomplete")
 	}
-	if line := logs.waitFor(t, logging.EventRequestCompleted); line["aborted"] != true {
-		t.Errorf("aborted = %v, want true", line["aborted"])
+	if line := logs.WaitFor(t, logging.EventRequestCompleted); line["aborted_by"] != "server" {
+		t.Errorf("aborted_by = %v, want server", line["aborted_by"])
 	}
 }
 
