@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -105,32 +104,7 @@ backends:
 	})
 	l := startLB(t, yaml)
 
-	var total, failed atomic.Int64
-	quit := make(chan struct{})
-	var wg sync.WaitGroup
-	for range 20 {
-		wg.Go(func() {
-			for {
-				select {
-				case <-quit:
-					return
-				default:
-				}
-				total.Add(1)
-				res, err := http.Get(l.url)
-				if err != nil {
-					failed.Add(1)
-					continue
-				}
-				_, err = io.Copy(io.Discard, res.Body)
-				_ = res.Body.Close()
-				if err != nil || res.StatusCode != http.StatusOK {
-					failed.Add(1)
-				}
-			}
-		})
-	}
-
+	tr := startTraffic(20, func() (*http.Response, error) { return http.Get(l.url) })
 	time.Sleep(100 * time.Millisecond)
 	b := servers["b"]
 	b.kill()
@@ -139,8 +113,7 @@ backends:
 	l.logs.WaitFor(t, "health_changed", "server_id", "b", "from", "unhealthy", "to", "healthy")
 	before := b.served.Load()
 	time.Sleep(200 * time.Millisecond)
-	close(quit)
-	wg.Wait()
+	tr.stop()
 
 	if b.served.Load() == before {
 		t.Error("the recovered server got no requests")
@@ -148,10 +121,10 @@ backends:
 	if len(l.logs.Find("retry", "from_server", "b")) == 0 {
 		t.Error("nothing was retried, so this test did not cover the failure")
 	}
-	if failed.Load() != 0 {
-		t.Errorf("%d of %d requests failed", failed.Load(), total.Load())
+	if tr.failed.Load() != 0 {
+		t.Errorf("%d of %d requests failed", tr.failed.Load(), tr.total.Load())
 	}
-	t.Logf("%d requests, %d failed, %d retried", total.Load(), failed.Load(), len(l.logs.Find("retry")))
+	t.Logf("%d requests, %d failed, %d retried", tr.total.Load(), tr.failed.Load(), len(l.logs.Find("retry")))
 }
 
 // Faults must work, be recorded, and leave no hint in the log beyond their

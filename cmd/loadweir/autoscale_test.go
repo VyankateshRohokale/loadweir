@@ -1,11 +1,8 @@
 package main
 
 import (
-	"io"
 	"net/http"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -20,34 +17,9 @@ autoscale:
   {enabled: true, min: 1, max: 4, interval: 50ms, window: 1s, up_in_flight: 6, down_in_flight: 2.5,
    up_cooldown: 100ms, down_cooldown: 300ms}
 `)
-	var total, failed atomic.Int64
-	var wg sync.WaitGroup
 	client := &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 50}}
 	// POST is never retried, so a dropped request cannot stay hidden.
-	send := func(workers int, quit <-chan struct{}) {
-		for range workers {
-			wg.Go(func() {
-				for {
-					select {
-					case <-quit:
-						return
-					default:
-					}
-					total.Add(1)
-					res, err := client.Post(l.url, "text/plain", strings.NewReader("x"))
-					if err != nil {
-						failed.Add(1)
-						continue
-					}
-					_, err = io.Copy(io.Discard, res.Body)
-					_ = res.Body.Close()
-					if err != nil || res.StatusCode != http.StatusOK {
-						failed.Add(1)
-					}
-				}
-			})
-		}
-	}
+	post := func() (*http.Response, error) { return client.Post(l.url, "text/plain", strings.NewReader("x")) }
 	waitCount := func(event string, n int) {
 		t.Helper()
 		for deadline := time.Now().Add(15 * time.Second); len(l.logs.Find(event)) < n; time.Sleep(5 * time.Millisecond) {
@@ -57,21 +29,20 @@ autoscale:
 		}
 	}
 
-	background, peak := make(chan struct{}), make(chan struct{})
-	send(1, background) // some traffic always continues, also while scaling down
-	send(40, peak)
+	background := startTraffic(1, post) // continues while scaling down
+	peak := startTraffic(40, post)
 	waitCount("server_added", 4)
 	l.logs.WaitFor(t, "scale_blocked")
-	close(peak)
+	peak.stop()
 	waitCount("server_removed", 3)
-	close(background)
-	wg.Wait()
+	background.stop()
 
-	if failed.Load() != 0 {
-		t.Errorf("%d of %d requests failed", failed.Load(), total.Load())
+	total, failed := background.total.Load()+peak.total.Load(), background.failed.Load()+peak.failed.Load()
+	if failed != 0 {
+		t.Errorf("%d of %d requests failed", failed, total)
 	}
 	if n := len(l.logs.Find("drain_finished", "cut_off", 0.0)); n != 3 {
 		t.Errorf("%d clean drains, want 3", n)
 	}
-	t.Logf("%d requests, %d failed", total.Load(), failed.Load())
+	t.Logf("%d requests, %d failed", total, failed)
 }
