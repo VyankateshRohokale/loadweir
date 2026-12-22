@@ -11,7 +11,7 @@ import (
 func pickIDs(p pool.Picker, s []*pool.Server, n int) string {
 	var b strings.Builder
 	for range n {
-		b.WriteString(p.Pick(s).ID)
+		b.WriteString(p.Pick(s, nil).ID)
 	}
 	return b.String()
 }
@@ -27,8 +27,42 @@ func TestNew(t *testing.T) {
 	}
 }
 
+func TestEveryAlgorithmSkipsTriedServers(t *testing.T) {
+	for _, name := range []string{NameRoundRobin, NameLeastConnections, NameWeightedRoundRobin} {
+		p, err := New(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := servers("a", "b", "c")
+		for range 10 {
+			if got := p.Pick(s, s[:2]); got != s[2] {
+				t.Errorf("%s picked %v, want c", name, got)
+			}
+		}
+		if got := p.Pick(s, s); got != nil {
+			t.Errorf("%s picked %s although all were tried", name, got.ID)
+		}
+		if got := p.Pick(nil, nil); got != nil {
+			t.Errorf("%s picked %s from an empty list", name, got.ID)
+		}
+	}
+}
+
+// A retry must move the rotation on. It once sent the next request straight
+// back to the server that had just failed.
+func TestRoundRobinKeepsItsPlaceAfterARetry(t *testing.T) {
+	rr, s := &RoundRobin{}, servers("a", "b", "c")
+	pickIDs(rr, s, 2) // a, then b, which fails
+	if got := rr.Pick(s, s[1:2]).ID; got != "c" {
+		t.Errorf("retry went to %s, want c", got)
+	}
+	if got := pickIDs(rr, s, 3); got != "abc" {
+		t.Errorf("next requests went to %s, want abc", got)
+	}
+}
+
 func TestLeastConnectionsPicksLeastBusy(t *testing.T) {
-	p := pool.New(&LeastConnections{}, servers("a", "b", "c")...)
+	p := healthyPool(&LeastConnections{}, servers("a", "b", "c"))
 	releases := map[string]func(){}
 	for range 3 { // all idle, so ties must spread over all three
 		s, release, _ := p.Acquire()

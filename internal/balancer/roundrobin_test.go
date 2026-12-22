@@ -16,11 +16,20 @@ func servers(ids ...string) []*pool.Server {
 	return out
 }
 
+// healthyPool returns a pool in which every server may be picked.
+func healthyPool(p pool.Picker, s []*pool.Server) *pool.Pool {
+	pl := pool.New(p, s...)
+	for _, srv := range s {
+		pl.MarkHealthy(srv)
+	}
+	return pl
+}
+
 func TestRoundRobinOrder(t *testing.T) {
 	rr, s := &RoundRobin{}, servers("a", "b", "c")
 	var got []string
 	for range 7 {
-		got = append(got, rr.Pick(s).ID)
+		got = append(got, rr.Pick(s, nil).ID)
 	}
 	if want := []string{"a", "b", "c", "a", "b", "c", "a"}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
@@ -30,16 +39,16 @@ func TestRoundRobinOrder(t *testing.T) {
 func TestRoundRobinSurvivesShrinkingList(t *testing.T) {
 	rr, s := &RoundRobin{}, servers("a", "b", "c")
 	for range 3 {
-		rr.Pick(s)
+		rr.Pick(s, nil)
 	}
-	if got := rr.Pick(s[:1]).ID; got != "a" {
+	if got := rr.Pick(s[:1], nil).ID; got != "a" {
 		t.Errorf("got %q, want a", got)
 	}
 }
 
 func TestPoolIsFairUnderConcurrency(t *testing.T) {
 	const workers, picks = 30, 100
-	p := pool.New(&RoundRobin{}, servers("a", "b", "c")...)
+	p := healthyPool(&RoundRobin{}, servers("a", "b", "c"))
 
 	var mu sync.Mutex
 	counts := map[string]int{}
