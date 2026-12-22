@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -15,8 +16,11 @@ import (
 	"github.com/VyankateshRohokale/loadweir/internal/balancer"
 )
 
-// maxWeight only exists to catch typing mistakes.
-const maxWeight = 1000
+// These limits only exist to catch typing mistakes.
+const (
+	maxWeight  = 1000
+	maxRetries = 10
+)
 
 // Config is the whole config file.
 type Config struct {
@@ -25,13 +29,27 @@ type Config struct {
 	LogLevel        slog.Level    `yaml:"log_level"`
 	ShutdownTimeout time.Duration `yaml:"shutdown_timeout"`
 	Proxy           Proxy         `yaml:"proxy"`
+	Health          Health        `yaml:"health"`
 	Backends        []Backend     `yaml:"backends"`
 }
 
-// Proxy holds the timeouts used when talking to backends.
+// Health configures active checks (interval, timeout, path, thresholds) and
+// passive checks (passive_failure_threshold). Thresholds count results in a row.
+type Health struct {
+	Path                    string        `yaml:"path"`
+	Interval                time.Duration `yaml:"interval"`
+	Timeout                 time.Duration `yaml:"timeout"`
+	FailureThreshold        int           `yaml:"failure_threshold"`
+	RecoveryThreshold       int           `yaml:"recovery_threshold"`
+	PassiveFailureThreshold int           `yaml:"passive_failure_threshold"`
+}
+
+// Proxy holds the settings used when sending requests to backends.
 type Proxy struct {
 	DialTimeout           time.Duration `yaml:"dial_timeout"`
 	ResponseHeaderTimeout time.Duration `yaml:"response_header_timeout"`
+	// MaxRetries is how many other servers to try after the first; 0 disables.
+	MaxRetries int `yaml:"max_retries"`
 }
 
 // Backend is one server that receives traffic.
@@ -53,6 +71,15 @@ func Default() Config {
 		Proxy: Proxy{
 			DialTimeout:           2 * time.Second,
 			ResponseHeaderTimeout: 10 * time.Second,
+			MaxRetries:            2,
+		},
+		Health: Health{
+			Path:                    "/healthz",
+			Interval:                2 * time.Second,
+			Timeout:                 time.Second,
+			FailureThreshold:        3,
+			RecoveryThreshold:       2,
+			PassiveFailureThreshold: 5,
 		},
 	}
 }
@@ -101,10 +128,30 @@ func (c Config) Validate() error {
 		"shutdown_timeout":              c.ShutdownTimeout,
 		"proxy.dial_timeout":            c.Proxy.DialTimeout,
 		"proxy.response_header_timeout": c.Proxy.ResponseHeaderTimeout,
+		"health.interval":               c.Health.Interval,
+		"health.timeout":                c.Health.Timeout,
 	} {
 		if d <= 0 {
 			errs = append(errs, fmt.Errorf("%s must be greater than zero", name))
 		}
+	}
+	for name, n := range map[string]int{
+		"health.failure_threshold":         c.Health.FailureThreshold,
+		"health.recovery_threshold":        c.Health.RecoveryThreshold,
+		"health.passive_failure_threshold": c.Health.PassiveFailureThreshold,
+	} {
+		if n < 1 {
+			errs = append(errs, fmt.Errorf("%s must be at least 1", name))
+		}
+	}
+	if c.Health.Timeout > c.Health.Interval {
+		errs = append(errs, errors.New("health.timeout must not be longer than health.interval"))
+	}
+	if !strings.HasPrefix(c.Health.Path, "/") {
+		errs = append(errs, errors.New("health.path must start with /"))
+	}
+	if c.Proxy.MaxRetries < 0 || c.Proxy.MaxRetries > maxRetries {
+		errs = append(errs, fmt.Errorf("proxy.max_retries must be between 0 and %d", maxRetries))
 	}
 	if len(c.Backends) == 0 {
 		errs = append(errs, errors.New("at least one backend is required"))

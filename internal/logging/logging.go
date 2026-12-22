@@ -10,11 +10,15 @@ import (
 
 // Event names. Tools read these logs, so treat them as a stable format.
 const (
-	EventStarted          = "started"
-	EventShuttingDown     = "shutting_down"
-	EventStopped          = "stopped"
-	EventRequestCompleted = "request_completed"
-	EventUpstreamError    = "upstream_error"
+	EventStarted           = "started"
+	EventShuttingDown      = "shutting_down"
+	EventStopped           = "stopped"
+	EventRequestCompleted  = "request_completed"
+	EventUpstreamError     = "upstream_error"
+	EventRetry             = "retry"
+	EventHealthCheckFailed = "health_check_failed"
+	EventHealthChanged     = "health_changed"
+	EventEjectionSkipped   = "ejection_skipped"
 )
 
 // New returns a logger that writes JSON lines to w.
