@@ -65,10 +65,13 @@ func (f *Fleet) Add(ctx context.Context) (*pool.Server, error) {
 		return nil, fmt.Errorf("start server %s: %w", id, err)
 	}
 	s := &pool.Server{ID: id, URL: u, Weight: 1}
-	f.pool.Add(s)
+	// Join the pool only when ready. Otherwise the regular health checks could
+	// call a slow starter unhealthy, and the autoscaler would try to replace it
+	// while it is still being started here.
 	if err := f.ready.WaitReady(ctx, s); err != nil {
 		return nil, errors.Join(err, f.discard(s))
 	}
+	f.pool.Add(s)
 	f.log.Info(logging.EventServerAdded, "server_id", id, logging.Milliseconds("duration_ms", time.Since(begin)))
 	return s, nil
 }
