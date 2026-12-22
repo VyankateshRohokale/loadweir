@@ -48,8 +48,9 @@ func (t *balancedTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		res, err := t.next.RoundTrip(outgoing(req, s))
 		if err == nil {
 			info.status = res.StatusCode
+			info.latency = time.Since(begin)
 			if res.StatusCode < 500 { // a quick error would look like a fast server
-				t.latency.Record(time.Since(begin))
+				t.latency.Record(info.latency)
 			}
 			// After 101 the body is the raw connection, which ReverseProxy must
 			// be able to write to, so it cannot be wrapped.

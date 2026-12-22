@@ -51,8 +51,9 @@ type requestInfo struct {
 	server   *pool.Server // the latest server tried; nil if there was none
 	release  func()       // tells the pool that the latest attempt is over
 	attempts int
-	status   int   // the server's response status; 0 if it did not respond
-	bodyErr  error // set if the server failed while sending the body
+	latency  time.Duration // until the latest response began
+	status   int           // the server's response status; 0 if it did not respond
+	bodyErr  error         // set if the server failed while sending the body
 }
 
 func (i *requestInfo) serverID() string {
@@ -166,6 +167,7 @@ func withRequestLog(next http.Handler, health Reporter, log *slog.Logger) http.H
 				"status", rec.status,
 				"bytes", rec.bytes,
 				"aborted_by", abortedBy,
+				logging.Milliseconds("server_ms", info.latency),
 				logging.Milliseconds("duration_ms", time.Since(start)))
 		}()
 

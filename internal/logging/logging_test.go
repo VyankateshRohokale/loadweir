@@ -30,3 +30,16 @@ func TestLogLineFormat(t *testing.T) {
 		t.Errorf("time %q is not a UTC RFC 3339 timestamp", ts)
 	}
 }
+
+func TestObserversSeeEverything(t *testing.T) {
+	var buf bytes.Buffer
+	var seen []Event
+	log := New(&buf, slog.LevelError, func(e Event) { seen = append(seen, e) })
+	log.Info("something", "count", 3, "name", "x")
+	if len(seen) != 1 || seen[0].Name != "something" || seen[0].Fields["count"] != int64(3) || seen[0].Fields["name"] != "x" {
+		t.Errorf("observed %+v", seen)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("wrote a line below the log level: %s", &buf)
+	}
+}
