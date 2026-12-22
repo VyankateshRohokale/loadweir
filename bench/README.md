@@ -1,7 +1,7 @@
 # Benchmarks
 
 `run.py` starts real processes, sends load with [k6](https://k6.io) and saves
-every run in `results/`.
+every run in `results/latest/`, or in the folder given with `--out`.
 
 Saved results: [`results/before`](results/before/README.md), from before the work on
 frozen servers. Its `machine.json` names the exact commit.
@@ -18,13 +18,14 @@ demo image to include Docker in `scaleup`.
 | `algorithms` | Which algorithm copes best with a slow server? | 3 servers, each 10 requests at a time, 20 ms each. `equal`: 900 requests/s. `slow-light` and `slow-heavy`: one server needs 80 ms, at 300 and 600 requests/s |
 | `overhead` | What does the load balancer cost? | 1 server that answers at once, reached directly and through Loadweir |
 | `failures` | How long do clients notice a failure? | 300 requests/s, then one of 3 servers crashes (`SIGKILL`) or freezes (`SIGSTOP`) |
+| `freeze` | Did `attempt_timeout` help with a frozen server? | As in `failures`, but the server freezes at a random point of the 2 s health check cycle. The version before the change and the current one get the same points (seed in `run.py` and in each result), in alternating order, 10 runs each |
 | `scaleup` | How fast does new capacity arrive? | 200, then 1,200 requests/s, starting with 2 servers that can do 1,000 |
 
 ## Rules, written before the first run
 
 - Requests are sent at a fixed rate, except in `overhead-max-rate`. Clients that
   wait for a slow server would send less and hide the problem.
-- Each benchmark runs 3 times. The tables show the median, lowest and highest
+- Each benchmark runs 3 times, and `freeze` 10 times. The tables show the median, lowest and highest
   run, and no run is left out.
 - The first 3 seconds of `algorithms` and `overhead` are a warm-up and not counted.
 - The autoscaler is on only in `scaleup`.

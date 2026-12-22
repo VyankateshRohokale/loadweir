@@ -6,3 +6,4 @@
 .env.*
 faults.jsonl
 __pycache__/
+/bench/results/latest/

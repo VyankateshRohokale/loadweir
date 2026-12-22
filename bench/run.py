@@ -3,6 +3,7 @@
 
     python3 bench/run.py algorithms overhead failures scaleup   # some or all
     python3 bench/run.py report                                 # tables only
+    python3 bench/run.py freeze --runs 10 --out freeze          # old against new
 
 Needs Linux, Go, k6, and nothing from PyPI. Everything runs on one machine: k6,
 the load balancer and the servers share its CPU. See bench/README.md.
@@ -16,8 +17,10 @@ import json
 import os
 import pathlib
 import platform
+import random
 import shutil
 import signal
+import statistics
 import subprocess
 import tempfile
 import time
@@ -27,7 +30,7 @@ import urllib.request
 from analyze import percentile, recovery_time
 
 HERE = pathlib.Path(__file__).resolve().parent
-RESULTS = HERE / "results"
+RESULTS = HERE / "results" / "latest"  # changed by --out
 LB = "http://127.0.0.1:8080/bench"
 ADMIN = "http://127.0.0.1:9090"
 CONTROL = 9100  # fault settings of backend n are on port CONTROL + n
@@ -70,11 +73,11 @@ class Lab:
             urllib.request.urlopen(f"http://127.0.0.1:{CONTROL + n}/", data=body, timeout=5).close()
         return p
 
-    def balancer(self, config):
+    def balancer(self, config, program="loadweir"):
         path = self.work / "config.yaml"
         path.write_text(config)
         log = self.work / "loadweir.log"
-        self.start(self.work / "loadweir", "-config", path, log=log)
+        self.start(self.work / program, "-config", path, log=log)
         wait_for(ADMIN + "/metrics")
         return log
 
@@ -153,7 +156,6 @@ def static_config(algorithm, servers=3, weights=None):
 
 
 def save(name, run, conditions, result, records=None, origin=0.0):
-    RESULTS.mkdir(exist_ok=True)
     out = {"benchmark": name, "run": run, "conditions": conditions, "result": result}
     (RESULTS / f"{name}-{run}.json").write_text(json.dumps(out, indent=1) + "\n")
     if records:
@@ -244,6 +246,59 @@ def failures(work, runs, duration):
                      rows, fault_at)
 
 
+OLD = "a1173a0601ba8edd7d98717a2f4e6634bb737738"  # before attempt_timeout existed
+SEED = 20261222
+
+
+def freeze(work, runs, duration):
+    """One of three servers freezes at a random point of the 2 s health check cycle.
+
+    Compares the version before attempt_timeout with the current one. Both use the
+    same config, so each has its own defaults, and the same random points.
+    """
+    source = work / "old"
+    source.mkdir()
+    archive = subprocess.run(["git", "archive", OLD, "cmd", "internal", "go.mod", "go.sum"],
+                             check=True, cwd=HERE.parent, capture_output=True).stdout
+    subprocess.run(["tar", "-x", "-C", source], input=archive, check=True)
+    subprocess.run(["go", "build", "-o", work / "loadweir-old", "./cmd/loadweir"], check=True, cwd=source)
+    programs = {"old": "loadweir-old", "new": "loadweir"}
+
+    points = random.Random(SEED)
+    rate, before, after = 300, 6, 14
+    for run in range(1, runs + 1):
+        delay = points.uniform(0, 2)
+        for i, algorithm in enumerate(("round_robin", "least_connections")):
+            for version in ("old", "new") if (run + i) % 2 else ("new", "old"):
+                config = static_config(algorithm)
+                with Lab(work) as lab:
+                    servers = [lab.backend(n) for n in (1, 2, 3)]
+                    lab.balancer(config, programs[version])
+                    started = next(timestamp(e) for e in lab.log_events() if e["event"] == "started")
+                    k6 = lab.k6(records=True, CLIENTS=1500, RATE=rate, WARMUP=2, DURATION=before + 2 + after)
+                    # From the start of Loadweir, so that delay alone sets the point in the cycle.
+                    time.sleep(max(0, started + 2 + before + delay - time.time()))
+                    servers[1].send_signal(signal.SIGSTOP)
+                    fault_at = time.time()
+                    not_sent = lab.finish(k6, before + 2 + after)["not_sent"]
+                    rows = [r for r in lab.records() if r[0] >= started + 4]
+                    events = list(lab.log_events())
+                removal = next((e for e in events if e["event"] == "health_changed" and e["server_id"] == "s2"
+                                and e["to"] == "unhealthy"), None)
+                seconds, limit = recovery_time([(s, d, status == 200) for s, d, status in rows], fault_at)
+                later = [r for r in rows if r[0] >= fault_at]
+                save(f"freeze-{algorithm}-{version}", run,
+                     {"seed": SEED, "delay_s": delay, "point_in_check_cycle_s": (fault_at - started) % 2,
+                      "commit": OLD if version == "old" else "see machine.json", "rate": rate, "config": config},
+                     {"recovery_s": seconds, "removed_after_s": timestamp(removal) - fault_at if removal else None,
+                      "removed_by": removal["source"] if removal else None,
+                      "over_1s_total": sum(r[1] > 1 for r in rows), "slowest_ms": max(r[1] for r in rows) * 1000,
+                      "failed": sum(r[2] != 200 for r in rows), "requests": len(rows),
+                      "requests_after_fault": len(later), "retries": sum(e["event"] == "retry" for e in events),
+                      "not_sent": not_sent, "p95_limit_ms": limit * 1000},
+                     rows, fault_at)
+
+
 def scaleup(work, runs, duration):
     """Load jumps from 200 to 1,200 requests per second. Two servers can do 1,000."""
     before, after = 5, 30
@@ -306,8 +361,7 @@ def report():
         values = [r[key] for r in results]
         if any(v is None for v in values):
             return "/".join("never" if v is None else f"{v * scale:.{digits}f}" for v in values)
-        values.sort()
-        texts = [f"{v * scale:,.{digits}f}" for v in (values[(len(values) - 1) // 2], values[0], values[-1])]
+        texts = [f"{v * scale:,.{digits}f}" for v in (statistics.median(values), min(values), max(values))]
         return texts[0] if texts[1] == texts[2] else f"{texts[0]} ({texts[1]}–{texts[2]})"
 
     tables = {
@@ -318,13 +372,17 @@ def report():
                         ("Failed", "failed_after_fault", 1, 0), ("Requests", "requests_after_fault", 1, 0),
                         ("Retries", "retries", 1, 0), ("Took over 1 s", "over_1s_total", 1, 0),
                         ("Slowest ms", "max_after_ms", 1, 0), ("Not sent", "not_sent", 1, 0)],
+        ("freeze",): [("Recovery s", "recovery_s", 1, 2), ("Removed after s", "removed_after_s", 1, 2),
+                      ("Took over 1 s", "over_1s_total", 1, 0), ("Slowest ms", "slowest_ms", 1, 0),
+                      ("Failed", "failed", 1, 0), ("Requests", "requests", 1, 0), ("Retries", "retries", 1, 0),
+                      ("Not sent", "not_sent", 1, 0)],
         ("scaleup",): [("Decision s", "decision_s", 1, 2), ("First request on new server s", "new_server_first_request_s", 1, 2),
                        ("Latency normal again s", "latency_normal_again_s", 1, 2), ("Servers added", "servers_added", 1, 0),
                        ("Failed", "failed_after_jump", 1, 0), ("Requests", "requests_after_jump", 1, 0),
                        ("Not sent", "not_sent", 1, 0)],
     }
-    lines = ["# Benchmark results", "", "Written by `run.py report`; do not edit. Each cell is the median run, then the",
-             "lowest and highest run in brackets. The files next to this one hold every run.", ""]
+    lines = ["# Benchmark results", "", "Written by `run.py report`; do not edit. Each cell is the median of all runs,",
+             "then the lowest and highest run in brackets. The files next to this one hold every run.", ""]
     if (RESULTS / "machine.json").exists():
         lines += ["```json", (RESULTS / "machine.json").read_text().strip(), "```", ""]
     for prefixes, columns in tables.items():
@@ -333,11 +391,11 @@ def report():
             lines += ["| Benchmark | Runs | " + " | ".join(c[0] for c in columns) + " |", "|---|" + "---:|" * (len(columns) + 1)]
             lines += [f"| {n} | {len(groups[n])} | " + " | ".join(show(groups[n], *c[1:]) for c in columns) + " |" for n in names]
             lines.append("")
-    RESULTS.mkdir(exist_ok=True)
+    RESULTS.mkdir(parents=True, exist_ok=True)
     (RESULTS / "README.md").write_text("\n".join(lines), encoding="utf-8")
 
 
-BENCHMARKS = {f.__name__: f for f in (algorithms, overhead, failures, scaleup)}
+BENCHMARKS = {f.__name__: f for f in (algorithms, overhead, failures, freeze, scaleup)}
 
 
 def main():
@@ -345,13 +403,16 @@ def main():
     parser.add_argument("what", nargs="+", choices=[*BENCHMARKS, "report"])
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--duration", type=int, default=15, help="measured seconds for algorithms and overhead")
+    parser.add_argument("--out", default="latest", help="folder inside results/")
     args = parser.parse_args()
+    global RESULTS
+    RESULTS = HERE / "results" / args.out
     chosen = [w for w in args.what if w != "report"]
     if chosen:
         for tool in ("go", "k6"):
             if not shutil.which(tool):
                 raise SystemExit(f"{tool} is not installed")
-        RESULTS.mkdir(exist_ok=True)
+        RESULTS.mkdir(parents=True, exist_ok=True)
         (RESULTS / "machine.json").write_text(json.dumps(machine(), indent=1) + "\n")
         with tempfile.TemporaryDirectory(prefix="loadweir-bench-") as folder:
             work = pathlib.Path(folder)
