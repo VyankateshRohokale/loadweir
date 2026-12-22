@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -15,11 +18,24 @@ import (
 	"github.com/VyankateshRohokale/loadweir/internal/demo"
 )
 
-// Ports inside the container. Docker maps each to a free port on this machine.
+// Ports inside the container. Each is mapped to a free port on this machine.
 const (
 	servePort   = "8080"
 	controlPort = "8081"
 )
+
+// Ports on this machine are taken from this range. Docker could choose them, but
+// it uses the range that outgoing connections also use (32768 and up on Linux).
+// With Docker Desktop on Windows, a port that was used recently then never
+// starts working, and under heavy traffic that hit most new containers.
+const (
+	firstHostPort = 20000
+	hostPorts     = 10000
+)
+
+// startAttempts covers the case where another program takes a port just before
+// Docker does.
+const startAttempts = 3
 
 // DockerOptions configures the Docker provisioner.
 type DockerOptions struct {
@@ -47,14 +63,8 @@ type dockerContainer struct {
 // run of the same instance left behind, for example because it crashed.
 func NewDocker(ctx context.Context, opts DockerOptions) (*Docker, error) {
 	d := &Docker{opts: opts, containers: make(map[string]dockerContainer)}
-	old, err := docker(ctx, "ps", "--all", "--quiet", "--no-trunc", "--filter", "label="+d.label())
-	if err != nil {
+	if err := removeAll(ctx, d.label()); err != nil {
 		return nil, err
-	}
-	for _, id := range strings.Fields(old) {
-		if err := remove(ctx, id); err != nil {
-			return nil, err
-		}
 	}
 	return d, nil
 }
@@ -63,15 +73,46 @@ func (d *Docker) label() string { return "loadweir.instance=" + d.opts.Instance 
 
 // Start implements Provisioner.
 func (d *Docker) Start(ctx context.Context, id string) (*url.URL, error) {
+	var err error
+	for range startAttempts {
+		var addr string
+		var c dockerContainer
+		if addr, c, err = d.run(ctx, id); err == nil {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			d.containers[id] = c
+			return &url.URL{Scheme: "http", Host: addr}, nil
+		}
+		// A failed run can leave a container behind. ctx may be the reason for
+		// the failure, so clean up without it.
+		if cleanErr := removeAll(context.WithoutCancel(ctx), d.label(), serverLabel(id)); cleanErr != nil {
+			return nil, errors.Join(err, cleanErr)
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, err
+}
+
+func serverLabel(id string) string { return "loadweir.server=" + id }
+
+// run starts one container and returns its address on this machine.
+func (d *Docker) run(ctx context.Context, id string) (addr string, c dockerContainer, err error) {
+	addr, err = freeAddr()
+	if err != nil {
+		return "", c, err
+	}
 	args := []string{
-		"run", "--detach", "--label", d.label(), "--label", "loadweir.server=" + id,
-		// The leading 127.0.0.1 keeps the ports off the network, and the empty
-		// part between the colons means any free port.
-		"--publish", "127.0.0.1::" + servePort,
+		"run", "--detach", "--label", d.label(), "--label", serverLabel(id),
+		"--publish", addr + ":" + servePort,
 		"--memory", "64m", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
 	}
 	if d.opts.Faults {
-		args = append(args, "--publish", "127.0.0.1::"+controlPort)
+		if c.control, err = freeAddr(); err != nil {
+			return "", c, err
+		}
+		args = append(args, "--publish", c.control+":"+controlPort)
 	}
 	args = append(args, d.opts.Image, "-id", id, "-addr", ":"+servePort,
 		"-service-time", d.opts.Demo.ServiceTime.String(),
@@ -79,26 +120,22 @@ func (d *Docker) Start(ctx context.Context, id string) (*url.URL, error) {
 	if d.opts.Faults {
 		args = append(args, "-control-addr", ":"+controlPort)
 	}
+	c.id, err = docker(ctx, args...)
+	return addr, c, err
+}
 
-	container, err := docker(ctx, args...)
-	if err != nil {
-		return nil, err
+// freeAddr finds an unused port. It only listens on 127.0.0.1, which also keeps
+// the containers off the network.
+func freeAddr() (string, error) {
+	var err error
+	for range 20 {
+		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(firstHostPort+rand.IntN(hostPorts)))
+		var ln net.Listener
+		if ln, err = net.Listen("tcp", addr); err == nil {
+			return addr, ln.Close()
+		}
 	}
-	c := dockerContainer{id: container}
-	addr, err := hostAddr(ctx, container, servePort)
-	if err == nil && d.opts.Faults {
-		c.control, err = hostAddr(ctx, container, controlPort)
-	}
-	if err != nil {
-		// ctx may be the reason for the failure, so clean up without it.
-		_ = remove(context.WithoutCancel(ctx), container)
-		return nil, err
-	}
-
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.containers[id] = c
-	return &url.URL{Scheme: "http", Host: addr}, nil
+	return "", fmt.Errorf("no free port found: %w", err)
 }
 
 // Stop implements Provisioner.
@@ -169,14 +206,22 @@ func remove(ctx context.Context, container string) error {
 	return err
 }
 
-// hostAddr returns the address on this machine for a port in the container.
-func hostAddr(ctx context.Context, container, port string) (string, error) {
-	out, err := docker(ctx, "port", container, port+"/tcp")
-	if err != nil {
-		return "", err
+// removeAll removes every container that has all of the labels.
+func removeAll(ctx context.Context, labels ...string) error {
+	args := []string{"ps", "--all", "--quiet", "--no-trunc"}
+	for _, l := range labels {
+		args = append(args, "--filter", "label="+l)
 	}
-	addr, _, _ := strings.Cut(out, "\n")
-	return strings.TrimSpace(addr), nil
+	out, err := docker(ctx, args...)
+	if err != nil {
+		return err
+	}
+	for _, id := range strings.Fields(out) {
+		if err := remove(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // docker runs one docker command and returns its trimmed output. No shell is
