@@ -49,13 +49,15 @@ demo image to include Docker in `scaleup`.
 - In `algorithms-slow-heavy-round_robin`, 817 to 847 requests per run were not sent,
   so the real load was about 545 requests/s and not 600.
 
-- `results/freeze` has 40 runs. In some of runs 5 to 10, for both versions, *every*
-  request stalled for seconds, also on healthy servers and sometimes long before or
-  after the freeze. So the worst cases there are not only about the freeze. One
-  possible cause: Loadweir waits for its log to be written, so a slow disk delays
-  replies. A separate test showed that this can happen, not that it did here.
+- `results/freeze` has 40 runs. In 8 of them, 4 of each version, at least 90% of the
+  requests in some half second took over 100 ms, also on healthy servers and sometimes
+  long before or after the freeze. So its worst cases are not only about the freeze.
+  One possible cause: Loadweir waited for its log to be written, so a slow disk could
+  delay replies. A separate test showed that this can happen, not that it did here.
 - `results/freeze-memory` repeats all 40 runs with the same seed and with the working
-  files in memory (`--work /dev/shm`). It was added after seeing the first set.
+  files in memory (`--work /dev/shm`). It was added after seeing the first set. None of
+  its runs stalled. That fits a slow disk but does not prove it: the sets ran at
+  different times, and all working files moved, not only the log.
 
 ## Limits
 

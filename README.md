@@ -145,6 +145,21 @@ Set `algorithm` in the config file.
 - A server that passes `/healthz` but fails real requests will be removed and
   brought back repeatedly.
 - If a server stalls after sending its headers, no timeout cuts it off.
+- **Least connections goes back to a frozen server.** It picks the server with the
+  fewest requests in flight. A frozen server first looks busy, because its requests
+  never finish. After `attempt_timeout` they are cut off and moved elsewhere, so the
+  server has none left, looks idle and is picked again. This repeats until 5 failures
+  in a row remove it.
+
+  Measured, and the same in both sets below: median of 10 runs at 300 requests/s with one of 3 servers frozen: 8 requests took over 1 s,
+  against 4 before `attempt_timeout` existed. The slowest took 2.0 s instead of
+  10.0 s, and the server was removed after 4.0 s instead of 6.0 s. No request failed.
+
+  Possible future fix: a penalty, so that least connections avoids a server for a few
+  seconds after a cut-off unless no other is left. It is not built, because an avoided
+  server gets no requests, so it cannot reach the 5 failures and only the slower
+  active checks would remove it. One slow but valid request would also push a healthy
+  server's traffic onto the others.
 - If *every* server becomes slower than `attempt_timeout`, one request can turn into
   up to `1 + max_retries` and add to the load. A retry budget would prevent that.
 - A frozen server that gets only a few requests, or only ones that cannot be
@@ -154,8 +169,42 @@ Set `algorithm` in the config file.
 
 ## Benchmarks
 
-Tables and raw data: [`bench/results/before`](bench/results/before/README.md). Method, rules and
-limits: [`bench/README.md`](bench/README.md).
+Method, rules and limits: [`bench/README.md`](bench/README.md). Tables and raw data of
+the general benchmarks: [`bench/results/before`](bench/results/before/README.md).
+
+### A frozen server, before and after `attempt_timeout`
+
+300 requests/s to 3 servers, and one freezes at a random moment. 10 runs per column,
+shown as median (worst). RR is round robin, LC is least connections. "Recovery" uses
+p95, so 0 can still hide a few slow requests; the third row counts them.
+
+**Set 1**, working files on disk ([data](bench/results/freeze/README.md)):
+
+| | RR before | RR after | LC before | LC after |
+|---|---:|---:|---:|---:|
+| Recovery, s | 6.62 (9.50) | 2.00 (4.25) | 0 (0) | 0 (5.75) |
+| Server removed after, s | 6.18 (6.81) | 2.02 (2.03) | 5.99 (6.81) | 3.99 (5.90) |
+| Requests over 1 s | 621 (930) | 205.5 (735) | 4 (477) | 8 (1,294) |
+| Slowest request, ms | 10,031 (10,108) | 2,025 (6,343) | 10,022 (10,023) | 2,023 (5,937) |
+| Failed requests | 0 (0) | 0 (0) | 0 (0) | 0 (0) |
+
+**Set 2**, working files in memory ([data](bench/results/freeze-memory/README.md)):
+
+| | RR before | RR after | LC before | LC after |
+|---|---:|---:|---:|---:|
+| Recovery, s | 6.00 (7.00) | 2.00 (2.00) | 0 (0) | 0 (0) |
+| Server removed after, s | 5.99 (6.81) | 2.03 (2.03) | 5.99 (6.81) | 3.99 (4.00) |
+| Requests over 1 s | 601 (683) | 205 (206) | 4 (5) | 8 (8) |
+| Slowest request, ms | 10,024 (10,036) | 2,023 (2,027) | 10,022 (10,023) | 2,022 (2,023) |
+| Failed requests | 0 (0) | 0 (0) | 0 (0) | 0 (0) |
+
+**Why two sets:** in 8 of the 40 runs of set 1, 4 before and 4 after the change, nearly
+every request stalled for a second or more, also on healthy servers. Those stalls make
+up its worst cases. Set 2 repeats all 40 runs with the same seed and rules, but keeps the
+working files in memory. It was added after seeing set 1, and it had no stalls.
+
+This fits a slow disk as the cause but does not prove it. The sets ran at different
+times, and every working file moved, not only the log.
 
 ## Tests
 
