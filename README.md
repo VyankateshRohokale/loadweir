@@ -1,14 +1,38 @@
 # Loadweir
 
-An HTTP load balancer in Go, built on the standard library. Work in progress.
+An HTTP load balancer in Go, built on the standard library. It spreads requests over
+servers, notices broken ones, retries safely, and starts or removes servers as the load
+changes. It is a learning project and not meant for production.
 
-**Working now:** reverse proxy, round robin, least connections, smooth weighted
-round robin, in-flight counts, active and passive
-health checks, safe retries, graceful draining, in-process and Docker servers,
-autoscaling, Prometheus metrics, a live dashboard, local
-fault injection, YAML config, structured JSON logs, graceful shutdown.
+- Round robin, least connections and smooth weighted round robin
+- Active and passive health checks, safe retries, and a timeout for frozen servers
+- An autoscaler that drains servers before removing them
+- Servers in Docker containers, or inside the program for a demo without Docker
+- Prometheus metrics, structured JSON logs, and a live dashboard
+- Two dependencies: the Prometheus client and a YAML parser
 
-**Planned:** live demo.
+## Architecture
+
+```mermaid
+flowchart LR
+  client[Clients] --> proxy[Reverse proxy<br/>retries, timeouts]
+  proxy -->|which server?| pool[(Server pool<br/>state, in-flight counts)]
+  pool --> alg[Algorithm]
+  proxy --> s1[Server 1]
+  proxy --> s2[Server 2]
+  proxy -->|results| health[Health checker]
+  health -->|probes| s1 & s2
+  health -->|healthy or not| pool
+  proxy -->|latency| scaler[Autoscaler]
+  pool -->|in-flight| scaler
+  scaler --> fleet[Fleet<br/>start, drain, stop]
+  fleet --> pool
+  fleet -->|Docker or in-process| s2
+  proxy & health & scaler & fleet -->|events| log[Event log]
+  log --> metrics["/metrics"]
+  log --> dash[Dashboard]
+  log --> queue[Bounded queue] --> out[JSON lines]
+```
 
 ## Quick start
 
@@ -25,6 +49,16 @@ curl http://127.0.0.1:8080/hello
 ```
 
 Then open <http://127.0.0.1:9090> for the dashboard and press **Send load**.
+
+## Live demo
+
+[`configs/demo.yaml`](configs/demo.yaml) and [`render.yaml`](render.yaml) are set up for
+Render's free plan: one port, in-process servers, no admin token and no fault injection.
+To try it locally, run this and open <http://127.0.0.1:10000/_loadweir/>:
+
+```sh
+go run ./cmd/loadweir -config configs/demo.yaml
+```
 
 ## Dashboard, metrics and admin actions
 
@@ -77,39 +111,6 @@ load balancer behaves, not how fast real servers would be.
 current ones. After `drain_timeout`, whatever is still running is cut off and
 the number is logged.
 
-## Autoscaling
-
-Works with `in_process` and `docker` servers. Once per `interval` it looks at two
-signals: requests in flight per healthy server, and p95 latency (the time until a
-server starts to answer).
-
-- **Up** by one server if *either* signal is above its `up_` threshold.
-- **Down** by one server if *both* have been below their `down_` thresholds for
-  all of `down_cooldown`. The least busy server is drained.
-- **Replace** a server that stays unhealthy for `replace_after`.
-
-What stops it from flapping: the up and down thresholds are apart, there is a
-cooldown after each change, and old latencies are forgotten after each change.
-Settings that must flap are rejected at startup.
-
-Known limits: it adds one server at a time, so a sudden spike takes several
-steps. It assumes that more servers help; if one server is slow for another
-reason, p95 can push the count to `max` without fixing anything.
-
-## Fault injection
-
-For local experiments only. It is off unless `faults.listen` is set, and that
-must be a loopback address.
-
-```sh
-curl -d '{"server_id":"s1","delay_ms":500,"error_rate":0.3}' http://127.0.0.1:8081/faults
-curl -d '{"server_id":"s1"}' http://127.0.0.1:8081/faults              # clear
-curl -d '{"server_id":"s2","kill":true}' http://127.0.0.1:8081/faults
-```
-
-Injected faults are written to `faults.jsonl` and never to the normal log, which
-shows only the symptoms.
-
 ## Algorithms
 
 Set `algorithm` in the config file.
@@ -140,32 +141,23 @@ Set `algorithm` in the config file.
   above the p99.9 of your slowest endpoint that is safe to retry, and below the
   time the active checks need (5 to 7 s with the default settings).
 
-### Known limits
+## Autoscaling
 
-- A server that passes `/healthz` but fails real requests will be removed and
-  brought back repeatedly.
-- If a server stalls after sending its headers, no timeout cuts it off.
-- **Least connections goes back to a frozen server.** It picks the server with the
-  fewest requests in flight. A frozen server first looks busy, because its requests
-  never finish. After `attempt_timeout` they are cut off and moved elsewhere, so the
-  server has none left, looks idle and is picked again. This repeats until 5 failures
-  in a row remove it.
+Works with `in_process` and `docker` servers. Once per `interval` it looks at two
+signals: requests in flight per healthy server, and p95 latency (the time until a
+server starts to answer).
 
-  Measured, and the same in both sets below: median of 10 runs at 300 requests/s with one of 3 servers frozen: 8 requests took over 1 s,
-  against 4 before `attempt_timeout` existed. The slowest took 2.0 s instead of
-  10.0 s, and the server was removed after 4.0 s instead of 6.0 s. No request failed.
+- **Up** by one server if *either* signal is above its `up_` threshold.
+- **Down** by one server if *both* have been below their `down_` thresholds for
+  all of `down_cooldown`. The least busy server is drained.
+- **Replace** a server that stays unhealthy for `replace_after`.
 
-  Possible future fix: a penalty, so that least connections avoids a server for a few
-  seconds after a cut-off unless no other is left. It is not built, because an avoided
-  server gets no requests, so it cannot reach the 5 failures and only the slower
-  active checks would remove it. One slow but valid request would also push a healthy
-  server's traffic onto the others.
-- If *every* server becomes slower than `attempt_timeout`, one request can turn into
-  up to `1 + max_retries` and add to the load. A retry budget would prevent that.
-- A frozen server that gets only a few requests, or only ones that cannot be
-  retried, is still found by the active checks, which take longer.
-- Retries have a per-request limit but no overall budget, so a wide outage can
-  multiply traffic by up to `1 + max_retries`.
+What stops it from flapping: the up and down thresholds are apart, there is a
+cooldown after each change, and old latencies are forgotten after each change.
+Settings that must flap are rejected at startup.
+
+If one server is slow for a reason that more servers do not fix, p95 can still push
+the count to `max`.
 
 ## Logging
 
@@ -178,10 +170,62 @@ into a queue in memory (at most 8,192 lines or 8 MiB) and one goroutine writes t
 - On shutdown the queue is flushed for at most 2 s.
 - The tradeoff: a crash or `kill -9` can lose the lines that are still in the queue.
 
+## Fault injection
+
+For local experiments only. It is off unless `faults.listen` is set, and that
+must be a loopback address.
+
+```sh
+curl -d '{"server_id":"s1","delay_ms":500,"error_rate":0.3}' http://127.0.0.1:8081/faults
+curl -d '{"server_id":"s1"}' http://127.0.0.1:8081/faults              # clear
+curl -d '{"server_id":"s2","kill":true}' http://127.0.0.1:8081/faults
+```
+
+Injected faults are written to `faults.jsonl` and never to the normal log, which
+shows only the symptoms.
+
+## Design decisions
+
+| Decision | Why | Cost |
+|---|---|---|
+| The pool chooses a server and counts the request under one lock | Otherwise many requests could pick the same "least busy" server at once | All requests share a short lock |
+| Retry only idempotent requests without a body, and only if there was no response | The first server may already have done the work | A failed POST is reported to the client |
+| A 500 is passed on and not retried | It is an answer, and the next server would often give the same one | Clients see errors of a broken server until passive checks remove it |
+| Health checks never remove the last healthy server because of failed requests | A bad server is better than none | Clients may keep getting its errors |
+| The autoscaler's decision is a pure function | Every rule can be tested without servers or waiting | Measuring and acting live in separate code |
+| A new server joins only after a passed health check | No client meets a server that is still starting | Capacity arrives slightly later |
+| The log is the one place where events are reported | Metrics and the dashboard cannot disagree with it | Event names must stay stable |
+| Log lines are dropped rather than requests delayed | A slow disk must not slow clients | A crash or a long stall can lose lines |
+
 ## Benchmarks
 
-Method, rules and limits: [`bench/README.md`](bench/README.md). Tables and raw data of
-the general benchmarks: [`bench/results/before`](bench/results/before/README.md).
+All numbers come from one laptop (i5-12450H, WSL2), where k6, Loadweir and the servers
+share the CPU, and the servers only sleep. They show how Loadweir behaves, not how fast
+it would be elsewhere. Method, rules and limits: [`bench/README.md`](bench/README.md).
+
+### Algorithms, overhead and scaling
+
+3 runs each, shown as median (lowest–highest). Measured before `attempt_timeout` and the
+log queue were added ([all tables and raw data](bench/results/before/README.md)).
+
+One of three servers is 4 times slower, and clients ask for 600 requests/s:
+
+| Algorithm | p50 ms | p95 ms | p99 ms | Requests/s reached |
+|---|---:|---:|---:|---:|
+| Round robin | 21.5 | **7,850** (7,828–7,871) | 8,688 (8,638–8,707) | 545 |
+| Weighted round robin, 4:4:1 | 21.3 | 81.4 (81.3–81.6) | 120.4 (81.9–362.4) | 600 |
+| Least connections | 21.2 | 81.2 (81.2–81.6) | 81.6 (81.6–311.1) | 600 |
+
+| Question | Result |
+|---|---|
+| Added latency at 1,000 requests/s, p50 | 0.17 ms direct, 0.38 ms through Loadweir |
+| Highest rate with 50 clients | 76,504 requests/s direct, **18,816** through Loadweir |
+| One of 3 servers crashes at 300 requests/s | 0 failed requests, 5 retries, no slow period |
+| Load jumps from 200 to 1,200 requests/s: first request on a new server | 0.87 s in-process, 1.21 s (1.15–1.48) with Docker |
+| The same: p95 back to normal | 1.75 s in-process, 2.50 s (2.25–3.00) with Docker |
+
+The comparison with equal servers was disturbed by other work on the machine, so it is
+not used to rank the algorithms.
 
 ### A frozen server, before and after `attempt_timeout`
 
@@ -217,6 +261,60 @@ working files in memory. It was added after seeing set 1, and it had no stalls.
 This fits a slow disk as the cause but does not prove it. The sets ran at different
 times, and every working file moved, not only the log.
 
+**Set 3**, on disk again, after the log queue was added ([data](bench/results/freeze-queue/README.md)).
+"Before" is the same old version as above, so "after" now includes both changes:
+
+| | RR before | RR after | LC before | LC after |
+|---|---:|---:|---:|---:|
+| Recovery, s | 6.00 (7.00) | 2.00 (2.25) | 0 (0) | 0 (2.75) |
+| Server removed after, s | 5.99 (6.81) | 2.03 (2.03) | 5.99 (6.81) | 3.99 (3.99) |
+| Requests over 1 s | 601 (683) | 205 (205) | 4 (5) | 8 (26) |
+| Slowest request, ms | 10,028 (10,039) | 2,023 (2,024) | 10,022 (10,028) | 2,022 (2,199) |
+| Failed requests | 0 (0) | 0 (0) | 0 (0) | 0 (0) |
+
+No run stalled, **not even with the old version, which still waits for its log**. So these
+results do not show that logging caused the stalls in set 1. The cause is unknown. That a
+blocked log delayed replies, and no longer does, is shown by a separate test
+(`TestBlockedLogDoesNotDelayReplies`).
+
+With least connections the change has a cost: more requests take over 1 s than before,
+although each waits about 2 s and not 10 s. In the worst run of set 3 it was 26. During a
+short slowdown the healthy servers had more requests in flight, so the frozen one probably
+looked idle more often.
+
+## Known limits
+
+- A server that passes `/healthz` but fails real requests will be removed and
+  brought back repeatedly.
+- If a server stalls after sending its headers, no timeout cuts it off.
+- **Least connections goes back to a frozen server.** It picks the server with the
+  fewest requests in flight. A frozen server first looks busy, because its requests
+  never finish. After `attempt_timeout` they are cut off and moved elsewhere, so the
+  server has none left, looks idle and is picked again. This repeats until 5 failures
+  in a row remove it.
+
+  Measured, and the same in all three sets above: median of 10
+  runs at 300 requests/s with one of 3 servers frozen: 8 requests took over 1 s,
+  against 4 before `attempt_timeout` existed. The slowest took 2.0 s instead of
+  10.0 s, and the server was removed after 4.0 s instead of 6.0 s. No request failed.
+
+  Possible future fix: a penalty, so that least connections avoids a server for a few
+  seconds after a cut-off unless no other is left. It is not built, because an avoided
+  server gets no requests, so it cannot reach the 5 failures and only the slower
+  active checks would remove it. One slow but valid request would also push a healthy
+  server's traffic onto the others.
+- If *every* server becomes slower than `attempt_timeout`, one request can turn into
+  up to `1 + max_retries` and add to the load. A retry budget would prevent that.
+- A frozen server that gets only a few requests, or only ones that cannot be
+  retried, is still found by the active checks, which take longer.
+- Retries have a per-request limit but no overall budget, so a wide outage can
+  multiply traffic by up to `1 + max_retries`.
+- The autoscaler adds one server at a time, so a sudden spike takes several steps. It also
+  assumes that more servers help.
+- No TLS, so the admin token travels as plain text unless a TLS proxy is in front.
+- One visitor can use up the shared limit of a demo button for everyone.
+- Everything runs in one process on one machine. If it stops, traffic stops.
+
 ## Tests
 
 ```sh
@@ -224,3 +322,7 @@ go test -race ./...
 golangci-lint run
 (cd bench && python3 -m unittest)
 ```
+
+GitHub Actions runs the same checks, including a test with real Docker containers. The
+tests cover a server dying and recovering under load, a frozen server, a total outage,
+scaling up, and scaling down without dropping requests.
