@@ -14,25 +14,21 @@ changes. It is a learning project and not meant for production.
 ## Architecture
 
 ```mermaid
-flowchart LR
+flowchart TD
   client[Clients] --> proxy[Reverse proxy<br/>retries, timeouts]
-  proxy -->|which server?| pool[(Server pool<br/>state, in-flight counts)]
-  pool --> alg[Algorithm]
-  proxy --> s1[Server 1]
-  proxy --> s2[Server 2]
+  proxy <-->|pick a server| pool[Server pool<br/>algorithm, in-flight counts]
+  proxy -->|requests| servers[Servers<br/>Docker or in-process]
   proxy -->|results| health[Health checker]
-  health -->|probes| s1 & s2
-  health -->|healthy or not| pool
   proxy -->|latency| scaler[Autoscaler]
+  health -->|probes| servers
+  health -->|healthy or not| pool
   pool -->|in-flight| scaler
-  scaler --> fleet[Fleet<br/>start, drain, stop]
-  fleet --> pool
-  fleet -->|Docker or in-process| s2
-  proxy & health & scaler & fleet -->|events| log[Event log]
-  log --> metrics["/metrics"]
-  log --> dash[Dashboard]
-  log --> queue[Bounded queue] --> out[JSON lines]
+  scaler --> fleet[Fleet]
+  fleet -->|start, drain, stop| servers
 ```
+
+Every part reports its events to one log. Metrics and the dashboard count these events,
+and a bounded queue writes them out as JSON lines.
 
 ## Quick start
 
