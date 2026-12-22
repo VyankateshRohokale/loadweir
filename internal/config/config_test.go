@@ -2,6 +2,7 @@ package config
 
 import (
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -53,6 +54,13 @@ func TestParseRejectsBadConfig(t *testing.T) {
 		"slow timeout":      {"health: {timeout: 5s}" + oneBackend, "health.timeout"},
 		"relative path":     {"health: {path: healthz}" + oneBackend, "health.path"},
 		"negative retries":  {"proxy: {max_retries: -1}" + oneBackend, "max_retries"},
+		"unknown kind":      {"provision: {kind: cloud}", "provision.kind"},
+		"kind and backends": {"provision: {kind: docker}" + oneBackend, "backends must be empty"},
+		"too many servers":  {"provision: {kind: in_process, count: 999}", "provision.count"},
+		"image as option":   {"provision: {kind: docker, image: --privileged}", "provision.image"},
+		"faults on static":  {"faults: {listen: '127.0.0.1:8081'}" + oneBackend, "faults need"},
+		"public faults":     {"{provision: {kind: in_process}, faults: {listen: '0.0.0.0:8081'}}", "loopback"},
+		"faults everywhere": {"{provision: {kind: in_process}, faults: {listen: ':8081'}}", "loopback"},
 		"missing id":        {`backends: [{url: "http://a:1"}]`, "id must not be empty"},
 		"bad scheme":        {`backends: [{id: a, url: "ftp://a:1"}]`, "http://"},
 		"missing host":      {`backends: [{id: a, url: "http://:9001"}]`, "include a host"},
@@ -65,6 +73,18 @@ func TestParseRejectsBadConfig(t *testing.T) {
 				t.Errorf("error = %v, want it to contain %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestExampleConfigsAreValid(t *testing.T) {
+	paths, err := filepath.Glob("../../configs/*.yaml")
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("no example configs found: %v", err)
+	}
+	for _, path := range paths {
+		if _, err := Load(path); err != nil {
+			t.Errorf("%s: %v", path, err)
+		}
 	}
 }
 

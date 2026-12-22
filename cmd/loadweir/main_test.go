@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -143,6 +144,65 @@ backends:
 		t.Errorf("%d of %d requests failed", failed.Load(), total.Load())
 	}
 	t.Logf("%d requests, %d failed, %d retried", total.Load(), failed.Load(), len(l.logs.Find("retry")))
+}
+
+// Faults must work, be recorded, and leave no hint in the log beyond their
+// symptoms, because the incident investigator is tested on those logs.
+func TestFaultInjectionStaysOutOfTheLog(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0") // find a free port
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	record := filepath.Join(t.TempDir(), "record.jsonl")
+	l := startLB(t, fmt.Sprintf(`
+health: {interval: 100ms, timeout: 100ms, failure_threshold: 2}
+provision: {kind: in_process, count: 2, service_time: 1ms}
+faults: {listen: %q, record: %q}
+`, addr, record))
+
+	inject := func(body string) {
+		t.Helper()
+		res, err := http.Post("http://"+addr+"/faults", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusNoContent {
+			t.Fatalf("status = %d, want 204", res.StatusCode)
+		}
+	}
+	get := func() {
+		if res, err := http.Get(l.url); err == nil {
+			_, _ = io.Copy(io.Discard, res.Body)
+			_ = res.Body.Close()
+		}
+	}
+	inject(`{"server_id":"s1","delay_ms":20,"error_rate":1}`)
+	for range 2 {
+		get()
+	}
+	l.logs.WaitFor(t, "request_completed", "server_id", "s1", "status", 500.0)
+	inject(`{"server_id":"s2","kill":true}`)
+	l.logs.WaitFor(t, "health_changed", "server_id", "s2", "to", "unhealthy")
+	l.stop()
+	if err := <-l.stopped; err != nil {
+		t.Errorf("run returned %v", err)
+	}
+
+	for _, word := range []string{"fault", "kill", "inject", "delay"} {
+		if strings.Contains(strings.ToLower(l.logs.String()), word) {
+			t.Errorf("the log contains %q:\n%s", word, l.logs)
+		}
+	}
+	data, err := os.ReadFile(record)
+	if err != nil || strings.Count(string(data), "\n") != 2 {
+		t.Errorf("record = %q, %v, want 2 lines", data, err)
+	}
+	if n := len(l.logs.Find("server_removed")); n != 2 {
+		t.Errorf("%d servers cleaned up on exit, want 2", n)
+	}
 }
 
 // Shutdown must let a request that is already running finish.

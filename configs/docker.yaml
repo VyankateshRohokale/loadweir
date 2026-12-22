@@ -1,0 +1,13 @@
+# Demo servers in Docker containers. Build the image first, see the README.
+listen: 127.0.0.1:8080
+algorithm: least_connections
+provision:
+  kind: docker
+  image: loadweir-demo
+  count: 3
+  service_time: 20ms
+  max_concurrent: 10
+  drain_timeout: 30s
+faults:
+  listen: 127.0.0.1:8081
+  record: faults.jsonl

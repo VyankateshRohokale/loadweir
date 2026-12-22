@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -20,6 +21,14 @@ import (
 const (
 	maxWeight  = 1000
 	maxRetries = 10
+	maxServers = 50
+)
+
+// Values of provision.kind.
+const (
+	KindStatic    = "static"     // use the servers listed under backends
+	KindInProcess = "in_process" // run demo servers inside this program
+	KindDocker    = "docker"     // run demo servers in Docker containers
 )
 
 // Config is the whole config file.
@@ -30,7 +39,27 @@ type Config struct {
 	ShutdownTimeout time.Duration `yaml:"shutdown_timeout"`
 	Proxy           Proxy         `yaml:"proxy"`
 	Health          Health        `yaml:"health"`
-	Backends        []Backend     `yaml:"backends"`
+	Provision       Provision     `yaml:"provision"`
+	Faults          Faults        `yaml:"faults"`
+	Backends        []Backend     `yaml:"backends"` // only for kind: static
+}
+
+// Provision says where servers come from and how they are started and stopped.
+type Provision struct {
+	Kind          string        `yaml:"kind"`
+	Count         int           `yaml:"count"`
+	StartTimeout  time.Duration `yaml:"start_timeout"`
+	DrainTimeout  time.Duration `yaml:"drain_timeout"`
+	Image         string        `yaml:"image"`          // only for kind: docker
+	ServiceTime   time.Duration `yaml:"service_time"`   // simulated work per request
+	MaxConcurrent int           `yaml:"max_concurrent"` // simulated capacity per server
+}
+
+// Faults configures fault injection for local experiments. It is off unless
+// Listen is set, and Listen must be an address that only this machine can reach.
+type Faults struct {
+	Listen string `yaml:"listen"`
+	Record string `yaml:"record"` // file that lists what was injected
 }
 
 // Health configures active checks (interval, timeout, path, thresholds) and
@@ -81,6 +110,16 @@ func Default() Config {
 			RecoveryThreshold:       2,
 			PassiveFailureThreshold: 5,
 		},
+		Provision: Provision{
+			Kind:          KindStatic,
+			Count:         3,
+			StartTimeout:  10 * time.Second,
+			DrainTimeout:  30 * time.Second,
+			Image:         "loadweir-demo",
+			ServiceTime:   20 * time.Millisecond,
+			MaxConcurrent: 10,
+		},
+		Faults: Faults{Record: "faults.jsonl"},
 	}
 }
 
@@ -130,6 +169,8 @@ func (c Config) Validate() error {
 		"proxy.response_header_timeout": c.Proxy.ResponseHeaderTimeout,
 		"health.interval":               c.Health.Interval,
 		"health.timeout":                c.Health.Timeout,
+		"provision.start_timeout":       c.Provision.StartTimeout,
+		"provision.drain_timeout":       c.Provision.DrainTimeout,
 	} {
 		if d <= 0 {
 			errs = append(errs, fmt.Errorf("%s must be greater than zero", name))
@@ -153,8 +194,9 @@ func (c Config) Validate() error {
 	if c.Proxy.MaxRetries < 0 || c.Proxy.MaxRetries > maxRetries {
 		errs = append(errs, fmt.Errorf("proxy.max_retries must be between 0 and %d", maxRetries))
 	}
-	if len(c.Backends) == 0 {
-		errs = append(errs, errors.New("at least one backend is required"))
+	errs = append(errs, c.validateProvision()...)
+	if err := c.validateFaults(); err != nil {
+		errs = append(errs, err)
 	}
 
 	seen := make(map[string]bool)
@@ -174,6 +216,56 @@ func (c Config) Validate() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func (c Config) validateProvision() []error {
+	var errs []error
+	p := c.Provision
+	switch p.Kind {
+	case KindStatic:
+		if len(c.Backends) == 0 {
+			errs = append(errs, errors.New("at least one backend is required when provision.kind is static"))
+		}
+		return errs
+	case KindInProcess, KindDocker:
+	default:
+		return []error{fmt.Errorf("unknown provision.kind %q (want %s, %s or %s)",
+			p.Kind, KindStatic, KindInProcess, KindDocker)}
+	}
+	if len(c.Backends) > 0 {
+		errs = append(errs, fmt.Errorf("backends must be empty when provision.kind is %s", p.Kind))
+	}
+	if p.Count < 1 || p.Count > maxServers {
+		errs = append(errs, fmt.Errorf("provision.count must be between 1 and %d", maxServers))
+	}
+	if p.ServiceTime < 0 {
+		errs = append(errs, errors.New("provision.service_time must not be negative"))
+	}
+	if p.MaxConcurrent < 1 {
+		errs = append(errs, errors.New("provision.max_concurrent must be at least 1"))
+	}
+	// The image is a docker argument, so a leading dash would act as an option.
+	if p.Kind == KindDocker && (p.Image == "" || strings.HasPrefix(p.Image, "-")) {
+		errs = append(errs, errors.New("provision.image is not a valid image name"))
+	}
+	return errs
+}
+
+func (c Config) validateFaults() error {
+	if c.Faults.Listen == "" {
+		return nil
+	}
+	if c.Provision.Kind == KindStatic {
+		return errors.New("faults need provision.kind in_process or docker")
+	}
+	if c.Faults.Record == "" {
+		return errors.New("faults.record must not be empty")
+	}
+	addr, err := netip.ParseAddrPort(c.Faults.Listen)
+	if err != nil || !addr.Addr().IsLoopback() {
+		return errors.New("faults.listen must be a loopback address such as 127.0.0.1:8081")
+	}
+	return nil
 }
 
 // validateURL accepts only scheme://host[:port]. The error never repeats the

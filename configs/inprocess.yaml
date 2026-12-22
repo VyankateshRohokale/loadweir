@@ -1,0 +1,12 @@
+# Demo servers inside this program. No Docker needed.
+listen: 127.0.0.1:8080
+algorithm: least_connections
+provision:
+  kind: in_process
+  count: 3
+  service_time: 20ms      # simulated work per request
+  max_concurrent: 10      # simulated capacity of one server
+  drain_timeout: 30s      # then requests that still run are cut off
+faults:                   # remove this block to turn fault injection off
+  listen: 127.0.0.1:8081  # must be a loopback address
+  record: faults.jsonl

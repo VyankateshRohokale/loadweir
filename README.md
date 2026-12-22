@@ -4,20 +4,17 @@ An HTTP load balancer in Go, built on the standard library. Work in progress.
 
 **Working now:** reverse proxy, round robin, least connections, smooth weighted
 round robin, in-flight counts, active and passive
-health checks, safe retries, YAML config, structured JSON logs, graceful shutdown.
+health checks, safe retries, graceful draining, in-process and Docker servers,
+local fault injection, YAML config, structured JSON logs, graceful shutdown.
 
-**Planned:** draining, autoscaling, Prometheus metrics, dashboard, benchmarks.
+**Planned:** autoscaling, Prometheus metrics, dashboard, benchmarks.
 
 ## Quick start
 
-Needs Go 1.27 or newer. Start three demo backends and the load balancer:
+Needs Go 1.27 or newer. This runs three demo servers inside the program:
 
 ```sh
-go build -o bin/ ./cmd/...
-./bin/demobackend -id s1 -addr 127.0.0.1:9001 &
-./bin/demobackend -id s2 -addr 127.0.0.1:9002 &
-./bin/demobackend -id s3 -addr 127.0.0.1:9003 &
-./bin/loadweir -config configs/local.yaml
+go run ./cmd/loadweir -config configs/inprocess.yaml
 ```
 
 In another terminal, repeat this and watch the server change:
@@ -25,6 +22,45 @@ In another terminal, repeat this and watch the server change:
 ```sh
 curl http://127.0.0.1:8080/hello
 ```
+
+## Where servers come from
+
+Set `provision.kind` in the config file.
+
+| Kind | Servers | Example |
+|---|---|---|
+| `static` | ones you already run, listed under `backends` | `configs/local.yaml` |
+| `in_process` | demo servers inside this program | `configs/inprocess.yaml` |
+| `docker` | demo servers in containers | `configs/docker.yaml` |
+
+For Docker, build the image first. It holds one static program and has no base
+image to download:
+
+```sh
+sh deploy/build-demo-image.sh
+```
+
+Demo servers simulate a fixed capacity: `max_concurrent` requests at a time,
+each taking `service_time`. They all share one machine, so results show how the
+load balancer behaves, not how fast real servers would be.
+
+**Draining:** a server being removed gets no new requests and finishes its
+current ones. After `drain_timeout`, whatever is still running is cut off and
+the number is logged.
+
+## Fault injection
+
+For local experiments only. It is off unless `faults.listen` is set, and that
+must be a loopback address.
+
+```sh
+curl -d '{"server_id":"s1","delay_ms":500,"error_rate":0.3}' http://127.0.0.1:8081/faults
+curl -d '{"server_id":"s1"}' http://127.0.0.1:8081/faults              # clear
+curl -d '{"server_id":"s2","kill":true}' http://127.0.0.1:8081/faults
+```
+
+Injected faults are written to `faults.jsonl` and never to the normal log, which
+shows only the symptoms.
 
 ## Algorithms
 
