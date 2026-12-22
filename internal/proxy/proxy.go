@@ -2,6 +2,7 @@
 package proxy
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -35,6 +36,7 @@ type Options struct {
 type requestInfo struct {
 	id       string
 	serverID string
+	release  func() // tells the pool that this request is over
 }
 
 // infoKey is a private type, so no other package can clash with this key.
@@ -95,11 +97,12 @@ type balancedTransport struct {
 
 // RoundTrip implements http.RoundTripper.
 func (t *balancedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	s, ok := t.pool.Pick()
+	s, release, ok := t.pool.Acquire()
 	if !ok {
 		return nil, errNoServer
 	}
-	infoFrom(req.Context()).serverID = s.ID
+	info := infoFrom(req.Context())
+	info.serverID, info.release = s.ID, release
 
 	// A RoundTripper must not change the request it is given, so use a copy.
 	out := req.Clone(req.Context())
@@ -127,7 +130,7 @@ func newTransport(opts Options) *http.Transport {
 func withRequestLog(next http.Handler, log *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		info := &requestInfo{id: rand.Text()}
+		info := &requestInfo{id: rand.Text(), release: func() {}}
 		w.Header().Set(RequestIDHeader, info.id)
 		rec := &recorder{ResponseWriter: w}
 
@@ -145,6 +148,12 @@ func withRequestLog(next http.Handler, log *slog.Logger) http.Handler {
 				"aborted", !finished,
 				logging.Milliseconds("duration_ms", time.Since(start)))
 		}()
+
+		// Release only when the handler ends. RoundTrip returns as soon as the
+		// headers arrive, but the server is still busy sending the body. A defer
+		// also covers errors, panics, client disconnects and WebSockets.
+		// info.release is read when the defer runs, after RoundTrip has set it.
+		defer func() { info.release() }()
 
 		next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), infoKey{}, info)))
 		finished = true
@@ -174,6 +183,16 @@ func (r *recorder) Write(b []byte) (int, error) {
 	n, err := r.ResponseWriter.Write(b)
 	r.bytes += int64(n)
 	return n, err
+}
+
+// Hijack hands over the raw connection when the protocol changes, for example
+// to WebSocket. No WriteHeader call follows, so the status is noted here.
+func (r *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(r.ResponseWriter).Hijack()
+	if err == nil && r.status == 0 {
+		r.status = http.StatusSwitchingProtocols
+	}
+	return conn, rw, err
 }
 
 // Unwrap lets the standard library reach features such as Flush, which

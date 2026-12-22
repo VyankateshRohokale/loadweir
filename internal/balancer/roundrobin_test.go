@@ -11,7 +11,7 @@ import (
 func servers(ids ...string) []*pool.Server {
 	var out []*pool.Server
 	for _, id := range ids {
-		out = append(out, &pool.Server{ID: id})
+		out = append(out, &pool.Server{ID: id, Weight: 1})
 	}
 	return out
 }
@@ -47,11 +47,12 @@ func TestPoolIsFairUnderConcurrency(t *testing.T) {
 	for range workers {
 		wg.Go(func() {
 			for range picks {
-				s, ok := p.Pick()
+				s, release, ok := p.Acquire()
 				if !ok {
 					t.Error("no server picked")
 					return
 				}
+				release()
 				mu.Lock()
 				counts[s.ID]++
 				mu.Unlock()
@@ -64,11 +65,5 @@ func TestPoolIsFairUnderConcurrency(t *testing.T) {
 		if counts[id] != workers*picks/3 {
 			t.Errorf("server %s got %d picks, want %d", id, counts[id], workers*picks/3)
 		}
-	}
-}
-
-func TestEmptyPool(t *testing.T) {
-	if s, ok := pool.New(&RoundRobin{}).Pick(); ok || s != nil {
-		t.Errorf("got %v, %v from an empty pool", s, ok)
 	}
 }

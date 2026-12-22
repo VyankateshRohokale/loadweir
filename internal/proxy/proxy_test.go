@@ -60,6 +60,12 @@ func start(t *testing.T, h http.Handler) *httptest.Server {
 
 func startProxy(t *testing.T, backends ...string) (string, *logBuffer) {
 	t.Helper()
+	proxyURL, logs, _ := startProxyPool(t, backends...)
+	return proxyURL, logs
+}
+
+func startProxyPool(t *testing.T, backends ...string) (string, *logBuffer, *pool.Pool) {
+	t.Helper()
 	var servers []*pool.Server
 	for i, raw := range backends {
 		u, err := url.Parse(raw)
@@ -69,9 +75,10 @@ func startProxy(t *testing.T, backends ...string) (string, *logBuffer) {
 		servers = append(servers, &pool.Server{ID: string(rune('a' + i)), URL: u})
 	}
 	logs := &logBuffer{}
-	h := New(pool.New(&balancer.RoundRobin{}, servers...), logging.New(logs, slog.LevelInfo),
+	p := pool.New(&balancer.RoundRobin{}, servers...)
+	h := New(p, logging.New(logs, slog.LevelInfo),
 		Options{DialTimeout: time.Second, ResponseHeaderTimeout: 200 * time.Millisecond})
-	return start(t, h).URL, logs
+	return start(t, h).URL, logs, p
 }
 
 func get(t *testing.T, url string) (status int, body string) {
