@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/VyankateshRohokale/loadweir/internal/autoscale"
 	"github.com/VyankateshRohokale/loadweir/internal/balancer"
 	"github.com/VyankateshRohokale/loadweir/internal/config"
 	"github.com/VyankateshRohokale/loadweir/internal/demo"
@@ -56,6 +57,7 @@ func run(ctx context.Context, configPath string, logOut io.Writer) error {
 	}
 	p := pool.New(picker)
 	checker := health.New(p, log, health.Options(cfg.Health))
+	latency := autoscale.NewLatency(cfg.Autoscale.Window)
 
 	// Take the port before starting any servers: a second copy started by
 	// mistake must fail here, not after touching the first copy's containers.
@@ -71,7 +73,7 @@ func run(ctx context.Context, configPath string, logOut io.Writer) error {
 		}
 		checker.CheckAll(ctx) // so the first clients do not get a 503
 	} else {
-		stop, err := startFleet(ctx, cfg, p, checker, log)
+		stop, err := startFleet(ctx, cfg, p, checker, latency, log)
 		defer stop()
 		if err != nil {
 			return err
@@ -79,7 +81,7 @@ func run(ctx context.Context, configPath string, logOut io.Writer) error {
 	}
 	go checker.Run(ctx)
 
-	return serve(ctx, ln, proxy.New(p, checker, log, proxy.Options(cfg.Proxy)), log, cfg, len(p.Servers()))
+	return serve(ctx, ln, proxy.New(p, checker, latency, log, proxy.Options(cfg.Proxy)), log, cfg, len(p.Servers()))
 }
 
 func addStatic(p *pool.Pool, backends []config.Backend) error {
@@ -93,9 +95,9 @@ func addStatic(p *pool.Pool, backends []config.Backend) error {
 	return nil
 }
 
-// startFleet starts the configured number of servers and, if enabled, fault
-// injection. stop undoes everything and must be called even after an error.
-func startFleet(ctx context.Context, cfg config.Config, p *pool.Pool, checker *health.Checker, log *slog.Logger) (stop func(), err error) {
+// startFleet starts the configured number of servers and, if enabled, the
+// autoscaler and fault injection. stop undoes everything and must be called even after an error.
+func startFleet(ctx context.Context, cfg config.Config, p *pool.Pool, checker *health.Checker, latency *autoscale.Latency, log *slog.Logger) (stop func(), err error) {
 	stop = func() {}
 	pc := cfg.Provision
 	work := demo.Options{ServiceTime: pc.ServiceTime, MaxConcurrent: pc.MaxConcurrent}
@@ -120,6 +122,13 @@ func startFleet(ctx context.Context, cfg config.Config, p *pool.Pool, checker *h
 		if _, err := f.Add(ctx); err != nil {
 			return stop, err
 		}
+	}
+
+	if cfg.Autoscale.Enabled {
+		scaler := autoscale.New(p, f, latency, log, autoscale.Options(cfg.Autoscale))
+		scaler.Start(ctx)
+		stopFleet := stop
+		stop = func() { scaler.Close(); stopFleet() } // first, so it cannot add more
 	}
 
 	if cfg.Faults.Listen != "" {

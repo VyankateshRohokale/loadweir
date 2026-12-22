@@ -3,10 +3,21 @@ listen: 127.0.0.1:8080
 algorithm: least_connections
 provision:
   kind: in_process
-  count: 3
+  count: 2
   service_time: 20ms      # simulated work per request
   max_concurrent: 10      # simulated capacity of one server
   drain_timeout: 30s      # then requests that still run are cut off
+autoscale:
+  enabled: true
+  min: 2
+  max: 6
+  up_in_flight: 8         # per healthy server; either signal scales up
+  up_p95: 200ms
+  down_in_flight: 3       # both must be low to scale down
+  down_p95: 100ms
+  up_cooldown: 5s
+  down_cooldown: 30s      # load must also stay low this long
+  replace_after: 10s      # then an unhealthy server is replaced
 faults:                   # remove this block to turn fault injection off
   listen: 127.0.0.1:8081  # must be a loopback address
   record: faults.jsonl

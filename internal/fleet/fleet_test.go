@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/VyankateshRohokale/loadweir/internal/autoscale"
 	"github.com/VyankateshRohokale/loadweir/internal/balancer"
 	"github.com/VyankateshRohokale/loadweir/internal/demo"
 	"github.com/VyankateshRohokale/loadweir/internal/health"
@@ -40,7 +41,7 @@ func start(t *testing.T, count int, serviceTime, drainTimeout time.Duration) *se
 		FailureThreshold: 3, RecoveryThreshold: 2, PassiveFailureThreshold: 5})
 	prov := provision.NewInProcess(demo.Options{ServiceTime: serviceTime, MaxConcurrent: 100})
 	f := New(p, prov, checker, log, Options{StartTimeout: 5 * time.Second, DrainTimeout: drainTimeout})
-	lb := httptest.NewServer(proxy.New(p, checker, log, proxy.Options{
+	lb := httptest.NewServer(proxy.New(p, checker, autoscale.NewLatency(time.Second), log, proxy.Options{
 		DialTimeout: time.Second, ResponseHeaderTimeout: 5 * time.Second}))
 	t.Cleanup(func() { lb.Close(); _ = f.Close() })
 
@@ -141,13 +142,22 @@ func TestAddedServerGetsANewID(t *testing.T) {
 	}
 }
 
-type neverReady struct{}
+// neverReady also checks that the server is not in the pool while it starts.
+type neverReady struct {
+	t    *testing.T
+	pool *pool.Pool
+}
 
-func (neverReady) WaitReady(context.Context, *pool.Server) error { return errors.New("not ready") }
+func (n neverReady) WaitReady(context.Context, *pool.Server) error {
+	if len(n.pool.Servers()) != 0 {
+		n.t.Error("a server that is still starting is already in the pool")
+	}
+	return errors.New("not ready")
+}
 
 func TestServerThatNeverStartsIsCleanedUp(t *testing.T) {
 	s := start(t, 0, 0, time.Second)
-	s.fleet.ready = neverReady{}
+	s.fleet.ready = neverReady{t, s.pool}
 	if _, err := s.fleet.Add(t.Context()); err == nil {
 		t.Fatal("expected an error")
 	}

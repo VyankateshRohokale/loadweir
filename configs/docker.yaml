@@ -4,10 +4,21 @@ algorithm: least_connections
 provision:
   kind: docker
   image: loadweir-demo
-  count: 3
+  count: 2
   service_time: 20ms
   max_concurrent: 10
   drain_timeout: 30s
+autoscale:
+  enabled: true
+  min: 2
+  max: 6
+  up_in_flight: 8         # per healthy server; either signal scales up
+  up_p95: 200ms
+  down_in_flight: 3       # both must be low to scale down
+  down_p95: 100ms
+  up_cooldown: 5s
+  down_cooldown: 30s      # load must also stay low this long
+  replace_after: 10s      # then an unhealthy server is replaced
 faults:
   listen: 127.0.0.1:8081
   record: faults.jsonl

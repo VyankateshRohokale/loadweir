@@ -38,6 +38,12 @@ type Reporter interface {
 	ReportRequest(s *pool.Server, ok bool)
 }
 
+// LatencyRecorder is told how long a server took to start answering. The time to
+// send the body is left out, because it depends on how fast the client reads.
+type LatencyRecorder interface {
+	Record(d time.Duration)
+}
+
 // requestInfo collects facts about one request. Only the goroutine serving that
 // request touches it, so it needs no lock.
 type requestInfo struct {
@@ -65,7 +71,7 @@ func infoFrom(ctx context.Context) *requestInfo {
 }
 
 // New returns a handler that forwards every request to a server from p.
-func New(p *pool.Pool, health Reporter, log *slog.Logger, opts Options) http.Handler {
+func New(p *pool.Pool, health Reporter, latency LatencyRecorder, log *slog.Logger, opts Options) http.Handler {
 	rp := &httputil.ReverseProxy{
 		// Rewrite drops any X-Forwarded-* headers the client sent, so a client
 		// cannot fake its address. SetXForwarded then adds the real ones.
@@ -74,7 +80,7 @@ func New(p *pool.Pool, health Reporter, log *slog.Logger, opts Options) http.Han
 			r.Out.Header.Set(RequestIDHeader, infoFrom(r.In.Context()).id)
 		},
 		Transport: &balancedTransport{
-			pool: p, health: health, log: log, maxRetries: opts.MaxRetries, next: newTransport(opts),
+			pool: p, health: health, latency: latency, log: log, maxRetries: opts.MaxRetries, next: newTransport(opts),
 		},
 		ModifyResponse: func(res *http.Response) error {
 			res.Header.Del(RequestIDHeader) // ours is already set; avoid two

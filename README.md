@@ -5,13 +5,13 @@ An HTTP load balancer in Go, built on the standard library. Work in progress.
 **Working now:** reverse proxy, round robin, least connections, smooth weighted
 round robin, in-flight counts, active and passive
 health checks, safe retries, graceful draining, in-process and Docker servers,
-local fault injection, YAML config, structured JSON logs, graceful shutdown.
+autoscaling, local fault injection, YAML config, structured JSON logs, graceful shutdown.
 
-**Planned:** autoscaling, Prometheus metrics, dashboard, benchmarks.
+**Planned:** Prometheus metrics, dashboard, benchmarks.
 
 ## Quick start
 
-Needs Go 1.27 or newer. This runs three demo servers inside the program:
+Needs Go 1.27 or newer. This runs demo servers inside the program:
 
 ```sh
 go run ./cmd/loadweir -config configs/inprocess.yaml
@@ -47,6 +47,25 @@ load balancer behaves, not how fast real servers would be.
 **Draining:** a server being removed gets no new requests and finishes its
 current ones. After `drain_timeout`, whatever is still running is cut off and
 the number is logged.
+
+## Autoscaling
+
+Works with `in_process` and `docker` servers. Once per `interval` it looks at two
+signals: requests in flight per healthy server, and p95 latency (the time until a
+server starts to answer).
+
+- **Up** by one server if *either* signal is above its `up_` threshold.
+- **Down** by one server if *both* have been below their `down_` thresholds for
+  all of `down_cooldown`. The least busy server is drained.
+- **Replace** a server that stays unhealthy for `replace_after`.
+
+What stops it from flapping: the up and down thresholds are apart, there is a
+cooldown after each change, and old latencies are forgotten after each change.
+Settings that must flap are rejected at startup.
+
+Known limits: it adds one server at a time, so a sudden spike takes several
+steps. It assumes that more servers help; if one server is slow for another
+reason, p95 can push the count to `max` without fixing anything.
 
 ## Fault injection
 

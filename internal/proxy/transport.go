@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/VyankateshRohokale/loadweir/internal/logging"
 	"github.com/VyankateshRohokale/loadweir/internal/pool"
@@ -16,6 +17,7 @@ import (
 type balancedTransport struct {
 	pool       *pool.Pool
 	health     Reporter
+	latency    LatencyRecorder
 	log        *slog.Logger
 	maxRetries int
 	next       http.RoundTripper
@@ -42,9 +44,13 @@ func (t *balancedTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		info.server, info.release = s, release
 		info.attempts++
 
+		begin := time.Now()
 		res, err := t.next.RoundTrip(outgoing(req, s))
 		if err == nil {
 			info.status = res.StatusCode
+			if res.StatusCode < 500 { // a quick error would look like a fast server
+				t.latency.Record(time.Since(begin))
+			}
 			// After 101 the body is the raw connection, which ReverseProxy must
 			// be able to write to, so it cannot be wrapped.
 			if res.StatusCode != http.StatusSwitchingProtocols {

@@ -40,6 +40,7 @@ type Config struct {
 	Proxy           Proxy         `yaml:"proxy"`
 	Health          Health        `yaml:"health"`
 	Provision       Provision     `yaml:"provision"`
+	Autoscale       Autoscale     `yaml:"autoscale"`
 	Faults          Faults        `yaml:"faults"`
 	Backends        []Backend     `yaml:"backends"` // only for kind: static
 }
@@ -53,6 +54,23 @@ type Provision struct {
 	Image         string        `yaml:"image"`          // only for kind: docker
 	ServiceTime   time.Duration `yaml:"service_time"`   // simulated work per request
 	MaxConcurrent int           `yaml:"max_concurrent"` // simulated capacity per server
+}
+
+// Autoscale holds the scaling rules, explained in package autoscale.
+type Autoscale struct {
+	Enabled      bool          `yaml:"enabled"`
+	Min          int           `yaml:"min"`
+	Max          int           `yaml:"max"`
+	Interval     time.Duration `yaml:"interval"`
+	Window       time.Duration `yaml:"window"`
+	MinSamples   int           `yaml:"min_samples"`
+	UpInFlight   float64       `yaml:"up_in_flight"`
+	DownInFlight float64       `yaml:"down_in_flight"`
+	UpP95        time.Duration `yaml:"up_p95"`
+	DownP95      time.Duration `yaml:"down_p95"`
+	UpCooldown   time.Duration `yaml:"up_cooldown"`
+	DownCooldown time.Duration `yaml:"down_cooldown"`
+	ReplaceAfter time.Duration `yaml:"replace_after"`
 }
 
 // Faults configures fault injection for local experiments. It is off unless
@@ -118,6 +136,20 @@ func Default() Config {
 			Image:         "loadweir-demo",
 			ServiceTime:   20 * time.Millisecond,
 			MaxConcurrent: 10,
+		},
+		Autoscale: Autoscale{
+			Min:          2,
+			Max:          6,
+			Interval:     time.Second,
+			Window:       10 * time.Second,
+			MinSamples:   20,
+			UpInFlight:   8,
+			DownInFlight: 3,
+			UpP95:        200 * time.Millisecond,
+			DownP95:      100 * time.Millisecond,
+			UpCooldown:   5 * time.Second,
+			DownCooldown: 30 * time.Second,
+			ReplaceAfter: 10 * time.Second,
 		},
 		Faults: Faults{Record: "faults.jsonl"},
 	}
@@ -195,6 +227,7 @@ func (c Config) Validate() error {
 		errs = append(errs, fmt.Errorf("proxy.max_retries must be between 0 and %d", maxRetries))
 	}
 	errs = append(errs, c.validateProvision()...)
+	errs = append(errs, c.validateAutoscale()...)
 	if err := c.validateFaults(); err != nil {
 		errs = append(errs, err)
 	}
@@ -247,6 +280,40 @@ func (c Config) validateProvision() []error {
 	// The image is a docker argument, so a leading dash would act as an option.
 	if p.Kind == KindDocker && (p.Image == "" || strings.HasPrefix(p.Image, "-")) {
 		errs = append(errs, errors.New("provision.image is not a valid image name"))
+	}
+	return errs
+}
+
+func (c Config) validateAutoscale() []error {
+	a := c.Autoscale
+	if !a.Enabled {
+		return nil
+	}
+	if c.Provision.Kind == KindStatic {
+		return []error{errors.New("autoscale needs provision.kind in_process or docker")}
+	}
+	var errs []error
+	if a.Min < 1 || a.Max < a.Min || a.Max > maxServers {
+		errs = append(errs, fmt.Errorf("autoscale needs 1 <= min <= max <= %d", maxServers))
+	} else {
+		if c.Provision.Count < a.Min || c.Provision.Count > a.Max {
+			errs = append(errs, errors.New("provision.count must be between autoscale.min and autoscale.max"))
+		}
+		// Going from min+1 servers to min gives each one more work. If that
+		// reached the up threshold, the server would be added straight back.
+		after := a.DownInFlight * float64(a.Min+1) / float64(a.Min)
+		if !(a.DownInFlight > 0 && after < a.UpInFlight) {
+			errs = append(errs, errors.New("autoscale.down_in_flight must be above 0 and, times (min+1)/min, below up_in_flight, or the count would flap"))
+		}
+	}
+	if a.DownP95 <= 0 || a.DownP95 >= a.UpP95 {
+		errs = append(errs, errors.New("autoscale.down_p95 must be above 0 and below up_p95"))
+	}
+	if a.Interval < 10*time.Millisecond || a.Window < a.Interval {
+		errs = append(errs, errors.New("autoscale.interval must be at least 10ms and not above autoscale.window"))
+	}
+	if a.MinSamples < 1 || a.UpCooldown < 0 || a.DownCooldown < 0 || a.ReplaceAfter <= 0 {
+		errs = append(errs, errors.New("autoscale needs min_samples and replace_after above 0, and no negative cooldowns"))
 	}
 	return errs
 }

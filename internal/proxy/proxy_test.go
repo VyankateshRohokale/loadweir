@@ -42,6 +42,10 @@ func (r *reports) String() string {
 	return strings.Join(r.got, " ")
 }
 
+type noLatency struct{}
+
+func (noLatency) Record(time.Duration) {}
+
 func start(t *testing.T, h http.Handler) *httptest.Server {
 	t.Helper()
 	s := httptest.NewServer(h)
@@ -70,7 +74,7 @@ func startProxyPool(t *testing.T, backends ...string) (string, *logtest.Buffer, 
 		p.MarkHealthy(s)
 	}
 	logs, rep := &logtest.Buffer{}, &reports{}
-	h := New(p, rep, logging.New(logs, slog.LevelInfo),
+	h := New(p, rep, noLatency{}, logging.New(logs, slog.LevelInfo),
 		Options{DialTimeout: time.Second, ResponseHeaderTimeout: 200 * time.Millisecond, MaxRetries: 2})
 	return start(t, h).URL, logs, p, rep
 }
