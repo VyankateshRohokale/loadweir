@@ -129,15 +129,26 @@ Set `algorithm` in the config file.
 - **Retries:** a request moves to a different server only if the first gave no
   response, the method is idempotent, and there is no body to resend.
 
+- **Attempt timeout:** a frozen server accepts requests but never answers. After
+  `attempt_timeout` (2 s) the request moves to another server and counts as failed
+  in the passive checks. This applies only while the request may be retried and
+  another healthy server is left. Otherwise the wait is `response_header_timeout`
+  (10 s), so slow POST requests are not cut off early.
+
+  The tradeoff: too short, and slow but valid requests are done twice and healthy
+  servers can be removed. Too long, and clients wait for a frozen server. Set it
+  above the p99.9 of your slowest endpoint that is safe to retry, and below the
+  time the active checks need (5 to 7 s with the default settings).
+
 ### Known limits
 
 - A server that passes `/healthz` but fails real requests will be removed and
   brought back repeatedly.
 - If a server stalls after sending its headers, no timeout cuts it off.
-- A server that freezes (accepts connections but never answers) is found slowly.
-  Passive checks see nothing until `response_header_timeout` (10 s by default), so
-  the active checks must fail `failure_threshold` times first. A shorter
-  `response_header_timeout` finds it sooner, but breaks slow, healthy endpoints.
+- If *every* server becomes slower than `attempt_timeout`, one request can turn into
+  up to `1 + max_retries` and add to the load. A retry budget would prevent that.
+- A frozen server that gets only a few requests, or only ones that cannot be
+  retried, is still found by the active checks, which take longer.
 - Retries have a per-request limit but no overall budget, so a wide outage can
   multiply traffic by up to `1 + max_retries`.
 

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/VyankateshRohokale/loadweir/internal/logging"
 )
@@ -88,7 +89,8 @@ func TestClientLeavingIsNotReported(t *testing.T) {
 				close(arrived)
 				<-r.Context().Done()
 			})
-			proxy, logs, _, rep := startProxyPool(t, start(t, h).URL, start(t, h).URL)
+			proxy, logs, _, rep := startProxyWith(t, Options{DialTimeout: time.Second,
+				ResponseHeaderTimeout: 5 * time.Second, AttemptTimeout: 2 * time.Second, MaxRetries: 2}, start(t, h).URL, start(t, h).URL)
 
 			ctx, cancel := context.WithCancel(t.Context())
 			go func() { <-arrived; cancel() }()

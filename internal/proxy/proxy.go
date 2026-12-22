@@ -29,7 +29,8 @@ var errNoServer = errors.New("no server available")
 type Options struct {
 	DialTimeout           time.Duration
 	ResponseHeaderTimeout time.Duration
-	MaxRetries            int // other servers to try after the first one fails
+	AttemptTimeout        time.Duration // see balancedTransport.send; 0 disables
+	MaxRetries            int           // other servers to try after the first one fails
 }
 
 // Reporter is told how each request to a server turned out. Results that say
@@ -81,7 +82,8 @@ func New(p *pool.Pool, health Reporter, latency LatencyRecorder, log *slog.Logge
 			r.Out.Header.Set(RequestIDHeader, infoFrom(r.In.Context()).id)
 		},
 		Transport: &balancedTransport{
-			pool: p, health: health, latency: latency, log: log, maxRetries: opts.MaxRetries, next: newTransport(opts),
+			pool: p, health: health, latency: latency, log: log, next: newTransport(opts),
+			maxRetries: opts.MaxRetries, attemptTimeout: opts.AttemptTimeout,
 		},
 		ModifyResponse: func(res *http.Response) error {
 			res.Header.Del(RequestIDHeader) // ours is already set; avoid two

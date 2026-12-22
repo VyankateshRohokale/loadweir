@@ -112,6 +112,13 @@ func (p *Pool) Acquire(tried ...*Server) (s *Server, release func(), ok bool) {
 	return s, sync.OnceFunc(func() { p.release(s) }), true
 }
 
+// HasOther reports whether a healthy server exists that is not in tried.
+func (p *Pool) HasOther(tried ...*Server) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.ContainsFunc(p.healthy, func(s *Server) bool { return !slices.Contains(tried, s) })
+}
+
 func (p *Pool) release(s *Server) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

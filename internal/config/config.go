@@ -108,6 +108,9 @@ type Health struct {
 type Proxy struct {
 	DialTimeout           time.Duration `yaml:"dial_timeout"`
 	ResponseHeaderTimeout time.Duration `yaml:"response_header_timeout"`
+	// AttemptTimeout is a shorter wait for response headers, used only while
+	// another server can still be tried; 0 disables it.
+	AttemptTimeout time.Duration `yaml:"attempt_timeout"`
 	// MaxRetries is how many other servers to try after the first; 0 disables.
 	MaxRetries int `yaml:"max_retries"`
 }
@@ -131,6 +134,7 @@ func Default() Config {
 		Proxy: Proxy{
 			DialTimeout:           2 * time.Second,
 			ResponseHeaderTimeout: 10 * time.Second,
+			AttemptTimeout:        2 * time.Second,
 			MaxRetries:            2,
 		},
 		Health: Health{
@@ -240,6 +244,9 @@ func (c Config) Validate() error {
 	}
 	if !strings.HasPrefix(c.Health.Path, "/") {
 		errs = append(errs, errors.New("health.path must start with /"))
+	}
+	if c.Proxy.AttemptTimeout < 0 {
+		errs = append(errs, errors.New("proxy.attempt_timeout must not be negative"))
 	}
 	if c.Proxy.MaxRetries < 0 || c.Proxy.MaxRetries > maxRetries {
 		errs = append(errs, fmt.Errorf("proxy.max_retries must be between 0 and %d", maxRetries))

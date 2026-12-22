@@ -6,6 +6,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/VyankateshRohokale/loadweir/internal/logging"
@@ -15,13 +17,23 @@ import (
 // balancedTransport picks a server, lets next do the HTTP work, and tries
 // another server if that fails and it is safe to do so.
 type balancedTransport struct {
-	pool       *pool.Pool
-	health     Reporter
-	latency    LatencyRecorder
-	log        *slog.Logger
-	maxRetries int
-	next       http.RoundTripper
+	pool           *pool.Pool
+	health         Reporter
+	latency        LatencyRecorder
+	log            *slog.Logger
+	maxRetries     int
+	attemptTimeout time.Duration
+	next           http.RoundTripper
 }
+
+// attemptTimeoutError means that a server took too long and another gets a try.
+type attemptTimeoutError struct{ after time.Duration }
+
+func (e attemptTimeoutError) Error() string { return "no response headers within " + e.after.String() }
+
+// Timeout makes this count as a timeout like any other, so it becomes a 504.
+func (attemptTimeoutError) Timeout() bool   { return true }
+func (attemptTimeoutError) Temporary() bool { return true }
 
 // RoundTrip implements http.RoundTripper. It retries only when a server gave no
 // response at all. A 500 is a response, so it goes to the client as it is.
@@ -45,7 +57,8 @@ func (t *balancedTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		info.attempts++
 
 		begin := time.Now()
-		res, err := t.next.RoundTrip(outgoing(req, s))
+		mayRetry := canRetry(req) && info.attempts <= t.maxRetries
+		res, err := t.send(req, s, tried, mayRetry)
 		if err == nil {
 			info.status = res.StatusCode
 			info.latency = time.Since(begin)
@@ -65,17 +78,49 @@ func (t *balancedTransport) RoundTrip(req *http.Request) (*http.Response, error)
 			return nil, err // the client left, which is not the server's fault
 		}
 		t.health.ReportRequest(s, false)
-		if !canRetry(req) || info.attempts > t.maxRetries {
+		if !mayRetry {
 			return nil, err
 		}
 		tried, lastErr = append(tried, s), err
 	}
 }
 
+// send makes one attempt. A frozen server accepts requests and never answers, so
+// if the request may be retried, send gives up after attemptTimeout.
+//
+// It gives up only if another server is there to take over. Otherwise a slow
+// answer is better than none, and just ResponseHeaderTimeout applies.
+func (t *balancedTransport) send(req *http.Request, s *pool.Server, tried []*pool.Server, mayRetry bool) (*http.Response, error) {
+	if !mayRetry || t.attemptTimeout <= 0 {
+		return t.next.RoundTrip(outgoing(req.Context(), req, s))
+	}
+
+	// The timer and the response race. Whoever sets decided first wins, so a
+	// late timer can never cancel a response that is already being sent on.
+	var decided atomic.Bool
+	ctx, cancel := context.WithCancel(req.Context())
+	timer := time.AfterFunc(t.attemptTimeout, func() {
+		if t.pool.HasOther(append(slices.Clone(tried), s)...) && decided.CompareAndSwap(false, true) {
+			cancel()
+		}
+	})
+	res, err := t.next.RoundTrip(outgoing(ctx, req, s))
+	if decided.CompareAndSwap(false, true) {
+		// ctx is not canceled here, because the body is still to be read with it.
+		// It ends together with the client's request.
+		timer.Stop()
+		return res, err
+	}
+	if err == nil {
+		_ = res.Body.Close()
+	}
+	return nil, attemptTimeoutError{t.attemptTimeout}
+}
+
 // outgoing copies req and points it at s. A RoundTripper must not change the
 // request it is given, and each attempt needs a clean one.
-func outgoing(req *http.Request, s *pool.Server) *http.Request {
-	out := req.Clone(req.Context())
+func outgoing(ctx context.Context, req *http.Request, s *pool.Server) *http.Request {
+	out := req.Clone(ctx)
 	out.URL.Scheme = s.URL.Scheme
 	out.URL.Host = s.URL.Host
 	return out

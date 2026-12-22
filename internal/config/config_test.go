@@ -18,7 +18,8 @@ func TestParseAppliesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Listen != "127.0.0.1:8080" || cfg.Algorithm != "round_robin" || cfg.Proxy.DialTimeout != 2*time.Second || *cfg.Backends[0].Weight != 1 {
+	if cfg.Listen != "127.0.0.1:8080" || cfg.Algorithm != "round_robin" || cfg.Proxy.DialTimeout != 2*time.Second ||
+		cfg.Proxy.AttemptTimeout != 2*time.Second || *cfg.Backends[0].Weight != 1 {
 		t.Errorf("defaults not applied: %+v", cfg)
 	}
 }
@@ -66,6 +67,7 @@ func TestParseRejectsBadConfig(t *testing.T) {
 		"count outside":     {"{provision: {kind: in_process, count: 1}, autoscale: {enabled: true}}", "provision.count"},
 		"would flap":        {"{provision: {kind: in_process}, autoscale: {enabled: true, min: 1, down_in_flight: 5}}", "flap"},
 		"p95 crossed":       {"{provision: {kind: in_process}, autoscale: {enabled: true, down_p95: 1s}}", "down_p95"},
+		"negative attempt":  {"proxy: {attempt_timeout: -1s}" + oneBackend, "attempt_timeout"},
 		"demo on static":    {"admin: {demo: true}" + oneBackend, "admin.demo"},
 		"huge demo load":    {"{provision: {kind: in_process}, admin: {demo: true, load_workers: 9999}}", "load_workers"},
 		"missing id":        {`backends: [{url: "http://a:1"}]`, "id must not be empty"},

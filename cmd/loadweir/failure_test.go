@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -124,5 +125,38 @@ backends: [{id: a, url: "http://%s"}, {id: b, url: "http://%s"}]
 		if status, _ := fetch(t, "GET", l.url, ""); status != http.StatusOK {
 			t.Errorf("status = %d after the recovery, want 200", status)
 		}
+	}
+}
+
+// A server freezes: it accepts requests but never answers. The active checks
+// are too slow to matter here, so only the attempt timeouts can remove it.
+func TestFrozenServerIsRemovedByPassiveChecks(t *testing.T) {
+	var frozen atomic.Bool
+	handler := func(mayFreeze bool) http.Handler {
+		return http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			if mayFreeze && frozen.Load() {
+				<-r.Context().Done()
+			}
+			time.Sleep(2 * time.Millisecond)
+		})
+	}
+	a, b := httptest.NewServer(handler(true)), httptest.NewServer(handler(false))
+	t.Cleanup(a.Close)
+	t.Cleanup(b.Close)
+	l := startLB(t, fmt.Sprintf(`
+proxy: {attempt_timeout: 100ms}
+health: {interval: 1m}
+backends: [{id: a, url: %q}, {id: b, url: %q}]
+`, a.URL, b.URL))
+	tr := startTraffic(20, func() (*http.Response, error) { return http.Get(l.url) })
+	l.logs.WaitFor(t, "request_completed", "server_id", "a")
+	frozen.Store(true)
+	l.logs.WaitFor(t, "health_changed", "server_id", "a", "to", "unhealthy", "source", "passive")
+	tr.stop()
+	if n := tr.failed.Load(); n != 0 {
+		t.Errorf("%d of %d requests failed", n, tr.total.Load())
+	}
+	if len(l.logs.Find("retry", "from_server", "a")) == 0 {
+		t.Error("nothing was retried")
 	}
 }
