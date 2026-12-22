@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Loadweir</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" type="module"></script>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Loadweir</h1>
+      <p id="summary" class="muted">Connecting…</p>
+    </div>
+    <div class="actions">
+      <button id="load" class="primary" hidden>Send load</button>
+      <button id="kill" hidden>Kill a server</button>
+      <button id="add" hidden>Add a server</button>
+      <button id="login" hidden>Admin login</button>
+    </div>
+  </header>
+  <p id="message" role="status"></p>
+
+  <main>
+    <section class="tiles" aria-label="Right now">
+      <div class="tile"><span class="muted">Requests per second</span><strong id="rps">–</strong></div>
+      <div class="tile"><span class="muted">p95 latency</span><strong id="p95">–</strong></div>
+      <div class="tile"><span class="muted">Failed in the last minute</span><strong id="failed">–</strong></div>
+      <div class="tile"><span class="muted">Healthy servers</span><strong id="healthy">–</strong></div>
+    </section>
+
+    <section class="charts">
+      <figure class="card" data-chart="requests"><figcaption>Requests per second</figcaption></figure>
+      <figure class="card" data-chart="p95_ms"><figcaption>p95 latency, ms</figcaption></figure>
+      <figure class="card" data-chart="healthy"><figcaption>Healthy servers</figcaption></figure>
+    </section>
+
+    <section class="columns">
+      <div class="card">
+        <h2>Servers</h2>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>Server</th><th>State</th><th class="num">In flight</th><th class="num">Requests</th><th class="num">Failed</th><th id="actions-head" hidden></th></tr></thead>
+            <tbody id="servers"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Events</h2>
+        <ol id="events"><li class="muted">Nothing has happened yet.</li></ol>
+      </div>
+    </section>
+
+    <details class="card">
+      <summary>Chart data as a table (last minute)</summary>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Time</th><th class="num">Requests</th><th class="num">Failed</th><th class="num">p95, ms</th><th class="num">Healthy servers</th></tr></thead>
+          <tbody id="points"></tbody>
+        </table>
+      </div>
+    </details>
+  </main>
+
+  <dialog id="login-dialog">
+    <form method="dialog">
+      <h2>Admin login</h2>
+      <label for="token">Admin token</label>
+      <input id="token" type="password" autocomplete="off" required>
+      <p id="login-error" role="alert"></p>
+      <div class="actions">
+        <button type="button" id="login-cancel">Cancel</button>
+        <button type="submit" class="primary">Log in</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
