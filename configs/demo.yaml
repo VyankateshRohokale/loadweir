@@ -1,0 +1,26 @@
+# The public demo: one port, in-process servers, and small enough for 0.1 CPU.
+listen: 0.0.0.0:10000       # Render sends web traffic to this port
+algorithm: least_connections
+log_level: warn             # metrics and the dashboard still count everything
+provision:
+  kind: in_process
+  count: 2
+  service_time: 200ms
+  max_concurrent: 5         # so one server can do 25 requests per second
+autoscale:
+  enabled: true
+  min: 2
+  max: 6
+  up_in_flight: 6
+  up_p95: 1s
+  down_in_flight: 2
+  down_p95: 500ms
+  up_cooldown: 5s
+  down_cooldown: 30s
+  replace_after: 10s
+admin:
+  listen: ""                # dashboard on the same port, under /_loadweir/
+  demo: true
+  load_workers: 30
+  load_duration: 40s
+# No admin token is set and fault injection is off.

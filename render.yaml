@@ -1,0 +1,10 @@
+# Live demo on Render's free plan. The dashboard is at /_loadweir/.
+services:
+  - type: web
+    name: loadweir
+    runtime: go
+    plan: free
+    buildCommand: go build -o bin/loadweir ./cmd/loadweir
+    startCommand: ./bin/loadweir -config configs/demo.yaml
+    healthCheckPath: /_loadweir/
+    autoDeployTrigger: checksPass # only after GitHub Actions has passed
