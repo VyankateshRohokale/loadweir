@@ -159,6 +159,44 @@ func TestRunChecksOnATimer(t *testing.T) {
 	})
 }
 
+func TestWaitReady(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, s, logs := newChecker("a")
+		tries := 0
+		c.probe = func(context.Context, *pool.Server) error {
+			if tries++; tries < 4 {
+				return errDown
+			}
+			return nil
+		}
+		if err := c.WaitReady(t.Context(), s[0]); err != nil {
+			t.Fatal(err)
+		}
+		wantState(t, s[0], pool.StateHealthy)
+		if len(logs.Find(logging.EventHealthCheckFailed)) != 0 {
+			t.Error("a server that is still starting was logged as failing")
+		}
+
+		c.probe = func(context.Context, *pool.Server) error { return errDown }
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := c.WaitReady(ctx, s[0]); err == nil {
+			t.Error("a server that never answered was called ready")
+		}
+	})
+}
+
+func TestRemovedServersAreForgotten(t *testing.T) {
+	c, s, _ := newChecker("a", "b")
+	c.probe = func(context.Context, *pool.Server) error { return nil }
+	c.CheckAll(t.Context())
+	c.pool.Remove(s[0])
+	c.CheckAll(t.Context())
+	if len(c.streaks) != 1 {
+		t.Errorf("tracking %d servers, want 1", len(c.streaks))
+	}
+}
+
 func TestHTTPProbe(t *testing.T) {
 	for status, pass := range map[int]bool{200: true, 204: true, 302: false, 404: false, 500: false} {
 		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -120,3 +120,83 @@ func TestServersReturnsACopy(t *testing.T) {
 		t.Error("changing the returned slice changed the pool")
 	}
 }
+
+func isClosed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
+
+func TestDrainWaitsForInFlightRequests(t *testing.T) {
+	p, s := healthyPool("a", "b")
+	_, release1, _ := p.Acquire()
+	_, release2, _ := p.Acquire()
+	idle, ok := p.Drain(s[0])
+	if !ok {
+		t.Fatal("drain was refused")
+	}
+	if got, release, _ := p.Acquire(); got != s[1] {
+		t.Error("a draining server got a new request")
+	} else {
+		release()
+	}
+	release1()
+	if isClosed(idle) {
+		t.Fatal("idle although one request is still running")
+	}
+	release2()
+	if !isClosed(idle) {
+		t.Error("not idle after the last request ended")
+	}
+	p.Remove(s[0])
+	if left := p.Servers(); len(left) != 1 || left[0] != s[1] {
+		t.Errorf("servers left = %v, want only b", left)
+	}
+}
+
+func TestDrainingAnIdleServerFinishesAtOnce(t *testing.T) {
+	p, s := healthyPool("a")
+	if idle, ok := p.Drain(s[0]); !ok || !isClosed(idle) {
+		t.Error("an idle server was not idle at once")
+	}
+	if _, ok := p.Drain(s[0]); ok {
+		t.Error("a second drain was accepted")
+	}
+	if _, ok := p.Drain(&Server{ID: "stranger"}); ok {
+		t.Error("drained a server that is not in the pool")
+	}
+}
+
+func TestDrainingIsFinal(t *testing.T) {
+	p, s := healthyPool("a")
+	p.Drain(s[0])
+	if p.MarkHealthy(s[0]) || p.MarkUnhealthy(s[0]) || p.Eject(s[0]) || s[0].State() != StateDraining {
+		t.Errorf("a health result changed a draining server to %v", s[0].State())
+	}
+}
+
+// Requests race with Drain. Whoever wins, idle must mean nothing is running.
+func TestDrainUnderConcurrency(t *testing.T) {
+	for range 200 {
+		p, s := healthyPool("a")
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				for range 20 {
+					if _, release, ok := p.Acquire(); ok {
+						release()
+					}
+				}
+			})
+		}
+		idle, _ := p.Drain(s[0])
+		<-idle
+		if n := s[0].InFlight(); n != 0 {
+			t.Fatalf("idle with %d requests in flight", n)
+		}
+		wg.Wait()
+	}
+}

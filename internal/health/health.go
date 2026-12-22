@@ -9,7 +9,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -97,8 +99,14 @@ func (c *Checker) Run(ctx context.Context) {
 // CheckAll checks all servers at the same time and waits for the results, so a
 // slow server cannot delay the checks of the others.
 func (c *Checker) CheckAll(ctx context.Context) {
+	servers := c.pool.Servers()
+	c.forgetRemoved(servers)
+
 	var wg sync.WaitGroup
-	for _, s := range c.pool.Servers() {
+	for _, s := range servers {
+		if s.State() == pool.StateDraining {
+			continue // it is leaving whatever the result
+		}
 		wg.Go(func() {
 			probeCtx, cancel := context.WithTimeout(ctx, c.opts.Timeout)
 			defer cancel()
@@ -109,6 +117,34 @@ func (c *Checker) CheckAll(ctx context.Context) {
 		})
 	}
 	wg.Wait()
+}
+
+// WaitReady checks a new server often until it passes, so that it can start work
+// without waiting for the next regular check. It fails when ctx ends.
+func (c *Checker) WaitReady(ctx context.Context, s *pool.Server) error {
+	for {
+		probeCtx, cancel := context.WithTimeout(ctx, c.opts.Timeout)
+		err := c.probe(probeCtx, s)
+		cancel()
+		if err == nil {
+			c.recordCheck(s, nil)
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("server %s did not become ready: %w", s.ID, err)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// forgetRemoved drops the counters of servers that have left the pool.
+func (c *Checker) forgetRemoved(current []*pool.Server) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	maps.DeleteFunc(c.streaks, func(s *pool.Server, _ *streaks) bool {
+		return !slices.Contains(current, s)
+	})
 }
 
 // recordCheck updates s after one active check. A nil err is a pass.

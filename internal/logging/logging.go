@@ -13,11 +13,16 @@ const (
 	EventStarted           = "started"
 	EventShuttingDown      = "shutting_down"
 	EventStopped           = "stopped"
+	EventCleanupFailed     = "cleanup_failed"
 	EventRequestCompleted  = "request_completed"
 	EventUpstreamError     = "upstream_error"
 	EventRetry             = "retry"
 	EventHealthCheckFailed = "health_check_failed"
 	EventHealthChanged     = "health_changed"
+	EventServerAdded       = "server_added"
+	EventServerRemoved     = "server_removed"
+	EventDrainStarted      = "drain_started"
+	EventDrainFinished     = "drain_finished"
 	EventEjectionSkipped   = "ejection_skipped"
 )
 

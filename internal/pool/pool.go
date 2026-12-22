@@ -17,6 +17,7 @@ const (
 	StateStarting State = iota
 	StateHealthy
 	StateUnhealthy
+	StateDraining // finishing its current requests before removal; final
 )
 
 func (s State) String() string {
@@ -27,6 +28,8 @@ func (s State) String() string {
 		return "healthy"
 	case StateUnhealthy:
 		return "unhealthy"
+	case StateDraining:
+		return "draining"
 	default:
 		return "unknown"
 	}
@@ -39,8 +42,12 @@ type Server struct {
 	URL    *url.URL
 	Weight int // share of traffic under weighted round robin; at least 1
 
+	// Pool changes these only while holding its lock. They are atomic so that
+	// other code can read them without one.
 	inFlight atomic.Int64
-	state    atomic.Int32 // changed only by Pool, while holding its lock
+	state    atomic.Int32
+
+	idle chan struct{} // created by Drain, closed when the last request ends
 }
 
 // InFlight returns how many requests the server is handling right now. It is
@@ -70,7 +77,9 @@ type Pool struct {
 
 // New returns a pool that chooses between servers using picker.
 func New(picker Picker, servers ...*Server) *Pool {
-	p := &Pool{picker: picker, servers: servers}
+	// Copy the slice. Otherwise the pool and the caller would share its memory,
+	// and Remove would change the caller's list too.
+	p := &Pool{picker: picker, servers: slices.Clone(servers)}
 	p.refresh()
 	return p
 }
@@ -100,7 +109,51 @@ func (p *Pool) Acquire(tried ...*Server) (s *Server, release func(), ok bool) {
 		return nil, nil, false
 	}
 	s.inFlight.Add(1)
-	return s, sync.OnceFunc(func() { s.inFlight.Add(-1) }), true
+	return s, sync.OnceFunc(func() { p.release(s) }), true
+}
+
+func (p *Pool) release(s *Server) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if s.inFlight.Add(-1) == 0 && s.State() == StateDraining {
+		close(s.idle)
+	}
+}
+
+// Add puts a new server in the pool. It gets no requests until it is healthy.
+func (p *Pool) Add(s *Server) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.servers = append(p.servers, s)
+	p.refresh()
+}
+
+// Drain stops new requests to s for good. The returned channel closes once its
+// current requests are done. ok is false if s is not in the pool or is already
+// draining.
+//
+// Acquire uses the same lock, so no request can slip in after the state changes.
+// From then on the in-flight count only falls, and it reaches zero exactly once.
+func (p *Pool) Drain(s *Server) (idle <-chan struct{}, ok bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !slices.Contains(p.servers, s) || s.State() == StateDraining {
+		return nil, false
+	}
+	s.idle = make(chan struct{})
+	p.setState(s, StateDraining)
+	if s.InFlight() == 0 {
+		close(s.idle)
+	}
+	return s.idle, true
+}
+
+// Remove takes s out of the pool. Drain it first.
+func (p *Pool) Remove(s *Server) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.servers = slices.DeleteFunc(p.servers, func(x *Server) bool { return x == s })
+	p.refresh()
 }
 
 // Servers returns every server in any state. The slice is a copy, so the caller
@@ -137,9 +190,10 @@ func (p *Pool) Eject(s *Server) bool {
 	return p.setState(s, StateUnhealthy)
 }
 
-// setState changes the state of s. The caller must hold the lock.
+// setState changes the state of s. Draining is final, so that a health check
+// cannot bring back a server that is on its way out. The caller must hold the lock.
 func (p *Pool) setState(s *Server, to State) bool {
-	if s.State() == to {
+	if s.State() == to || s.State() == StateDraining {
 		return false
 	}
 	s.state.Store(int32(to))
