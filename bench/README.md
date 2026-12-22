@@ -1,0 +1,44 @@
+# Benchmarks
+
+`run.py` starts real processes, sends load with [k6](https://k6.io) and saves
+every run in `results/`. Tables: [`results/README.md`](results/README.md).
+
+```sh
+python3 bench/run.py algorithms overhead failures scaleup
+```
+
+Needs Linux, Go, k6 and Python 3.11 or newer. Set `LOADWEIR_TEST_IMAGE` to the
+demo image to include Docker in `scaleup`.
+
+| Benchmark | Question | Setup |
+|---|---|---|
+| `algorithms` | Which algorithm copes best with a slow server? | 3 servers, each 10 requests at a time, 20 ms each. `equal`: 900 requests/s. `slow-light` and `slow-heavy`: one server needs 80 ms, at 300 and 600 requests/s |
+| `overhead` | What does the load balancer cost? | 1 server that answers at once, reached directly and through Loadweir |
+| `failures` | How long do clients notice a failure? | 300 requests/s, then one of 3 servers crashes (`SIGKILL`) or freezes (`SIGSTOP`) |
+| `scaleup` | How fast does new capacity arrive? | 200, then 1,200 requests/s, starting with 2 servers that can do 1,000 |
+
+## Rules, written before the first run
+
+- Requests are sent at a fixed rate, except in `overhead-max-rate`. Clients that
+  wait for a slow server would send less and hide the problem.
+- Each benchmark runs 3 times. The tables show the median, lowest and highest
+  run, and no run is left out.
+- The first 3 seconds of `algorithms` and `overhead` are a warm-up and not counted.
+- The autoscaler is on only in `scaleup`.
+- **Recovery time** starts at the failure. Requests are grouped by start time into
+  windows of 0.25 s. A window is bad if any request failed or if its p95 is over
+  1.5 times the p95 from before the failure. Recovery is the end of the last bad
+  window before 3 good seconds in a row; 0 means that no window was bad.
+- **Scale-up time** goes from the jump in load to the start of the first request
+  that the new server handled.
+- "Not sent" counts requests that k6 was too busy to send. If it is not 0, the
+  real load was lower than asked for.
+
+## Limits
+
+- k6, the load balancer and the servers share one computer and compete for its CPU.
+- The network is the computer itself, so there is almost no network delay.
+- The servers only sleep. The results show how the load balancer behaves, not how
+  fast a real application would be.
+- Weighted round robin gets weights that match the slow server exactly. In real
+  life someone has to know and update them.
