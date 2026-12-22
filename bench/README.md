@@ -59,6 +59,10 @@ demo image to include Docker in `scaleup`.
   its runs stalled. That fits a slow disk but does not prove it: the sets ran at
   different times, and all working files moved, not only the log.
 
+- `results/freeze-queue` repeats them once more on disk, after the log queue was added.
+  Nothing stalled, not even the old version, which has no queue. So the cause of the
+  stalls in `results/freeze` is unknown.
+
 ## Limits
 
 - k6, the load balancer and the servers share one computer and compete for its CPU.

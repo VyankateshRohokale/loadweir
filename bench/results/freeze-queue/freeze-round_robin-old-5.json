@@ -1,0 +1,25 @@
+{
+ "benchmark": "freeze-round_robin-old",
+ "run": 5,
+ "conditions": {
+  "seed": 20261222,
+  "delay_s": 1.09109516668466,
+  "point_in_check_cycle_s": 1.091217279434204,
+  "commit": "a1173a0601ba8edd7d98717a2f4e6634bb737738",
+  "rate": 300,
+  "config": "algorithm: round_robin\nbackends:\n  - {id: s1, url: 'http://127.0.0.1:9001', weight: 1}\n  - {id: s2, url: 'http://127.0.0.1:9002', weight: 1}\n  - {id: s3, url: 'http://127.0.0.1:9003', weight: 1}\n"
+ },
+ "result": {
+  "recovery_s": 6.0,
+  "removed_after_s": 5.909823417663574,
+  "removed_by": "active",
+  "over_1s_total": 593,
+  "slowest_ms": 10023.271176,
+  "failed": 0,
+  "requests": 6075,
+  "requests_after_fault": 4547,
+  "retries": 593,
+  "not_sent": 0,
+  "p95_limit_ms": 32.6455005
+ }
+}
