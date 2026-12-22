@@ -4,6 +4,9 @@ An HTTP load balancer in Go, built on the standard library. It spreads requests 
 servers, notices broken ones, retries safely, and starts or removes servers as the load
 changes. It is a learning project and not meant for production.
 
+**[Live demo](https://loadweir.onrender.com/_loadweir/)**: press **Send load**, then **Kill a server**. It sleeps when
+nobody uses it, so the first visit can take about a minute.
+
 - Round robin, least connections and smooth weighted round robin
 - Active and passive health checks, safe retries, and a timeout for frozen servers
 - An autoscaler that drains servers before removing them
@@ -48,8 +51,9 @@ Then open <http://127.0.0.1:9090> for the dashboard and press **Send load**.
 
 ## Live demo
 
-[`configs/demo.yaml`](configs/demo.yaml) and [`render.yaml`](render.yaml) are set up for
-Render's free plan: one port, in-process servers, no admin token and no fault injection.
+<https://loadweir.onrender.com/_loadweir/> runs on Render's free plan, set up by
+[`configs/demo.yaml`](configs/demo.yaml) and [`render.yaml`](render.yaml): one port,
+in-process servers, no admin token and no fault injection.
 To try it locally, run this and open <http://127.0.0.1:10000/_loadweir/>:
 
 ```sh
