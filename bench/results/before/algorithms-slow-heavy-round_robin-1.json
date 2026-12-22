@@ -1,0 +1,20 @@
+{
+ "benchmark": "algorithms-slow-heavy-round_robin",
+ "run": 1,
+ "conditions": {
+  "rate": 600,
+  "s3_extra_delay_ms": 60,
+  "seconds": 15,
+  "config": "algorithm: round_robin\nbackends:\n  - {id: s1, url: 'http://127.0.0.1:9001', weight: 4}\n  - {id: s2, url: 'http://127.0.0.1:9002', weight: 4}\n  - {id: s3, url: 'http://127.0.0.1:9003', weight: 1}\n"
+ },
+ "result": {
+  "requests": 8154,
+  "requests_per_second": 543.6,
+  "p50_ms": 21.6027275,
+  "p95_ms": 7827.6865763999995,
+  "p99_ms": 8637.57203205,
+  "max_ms": 8842.691748,
+  "error_rate": 0,
+  "not_sent": 847
+ }
+}

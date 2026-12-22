@@ -1,0 +1,20 @@
+{
+ "benchmark": "overhead-max-rate-direct",
+ "run": 2,
+ "conditions": {
+  "MODE": "max",
+  "CLIENTS": 50,
+  "seconds": 15,
+  "config": "algorithm: round_robin\nbackends:\n  - {id: s1, url: 'http://127.0.0.1:9001', weight: 1}\n"
+ },
+ "result": {
+  "requests": 1089916,
+  "requests_per_second": 72661.06666666667,
+  "p50_ms": 0.3879975,
+  "p95_ms": 2.15761375,
+  "p99_ms": 3.2653494000000025,
+  "max_ms": 21.142513,
+  "error_rate": 0,
+  "not_sent": 0
+ }
+}

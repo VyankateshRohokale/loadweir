@@ -1,0 +1,20 @@
+{
+ "benchmark": "overhead-fixed-rate-direct",
+ "run": 3,
+ "conditions": {
+  "MODE": "rate",
+  "RATE": 1000,
+  "seconds": 15,
+  "config": "algorithm: round_robin\nbackends:\n  - {id: s1, url: 'http://127.0.0.1:9001', weight: 1}\n"
+ },
+ "result": {
+  "requests": 15002,
+  "requests_per_second": 1000.1333333333333,
+  "p50_ms": 0.16994949999999998,
+  "p95_ms": 0.2795316999999997,
+  "p99_ms": 0.3807266899999999,
+  "max_ms": 8.198049,
+  "error_rate": 0,
+  "not_sent": 0
+ }
+}

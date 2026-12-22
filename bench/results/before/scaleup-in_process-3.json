@@ -1,0 +1,21 @@
+{
+ "benchmark": "scaleup-in_process",
+ "run": 3,
+ "conditions": {
+  "rate_before": 200,
+  "rate_after": 1200,
+  "seconds_after": 30,
+  "config": "algorithm: least_connections\nprovision: {kind: in_process, count: 2, service_time: 20ms, max_concurrent: 10}\nautoscale: {enabled: true, min: 2, max: 6, up_in_flight: 8, up_p95: 200ms, down_in_flight: 3,\n  down_p95: 100ms, up_cooldown: 5s, down_cooldown: 30s, replace_after: 10s}\n"
+ },
+ "result": {
+  "decision_s": 0.8678991794586182,
+  "new_server_first_request_s": 0.8691341876983643,
+  "latency_normal_again_s": 1.75,
+  "p95_limit_ms": 32.32826549999999,
+  "servers_added": 2,
+  "requests_after_jump": 36014,
+  "failed_after_jump": 0,
+  "not_sent": 0,
+  "max_after_ms": 224.203752
+ }
+}

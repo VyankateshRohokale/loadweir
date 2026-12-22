@@ -8,7 +8,7 @@ health checks, safe retries, graceful draining, in-process and Docker servers,
 autoscaling, Prometheus metrics, a live dashboard, local
 fault injection, YAML config, structured JSON logs, graceful shutdown.
 
-**Planned:** benchmarks, live demo.
+**Planned:** live demo.
 
 ## Quick start
 
@@ -134,12 +134,22 @@ Set `algorithm` in the config file.
 - A server that passes `/healthz` but fails real requests will be removed and
   brought back repeatedly.
 - If a server stalls after sending its headers, no timeout cuts it off.
+- A server that freezes (accepts connections but never answers) is found slowly.
+  Passive checks see nothing until `response_header_timeout` (10 s by default), so
+  the active checks must fail `failure_threshold` times first. A shorter
+  `response_header_timeout` finds it sooner, but breaks slow, healthy endpoints.
 - Retries have a per-request limit but no overall budget, so a wide outage can
   multiply traffic by up to `1 + max_retries`.
+
+## Benchmarks
+
+Tables and raw data: [`bench/results/before`](bench/results/before/README.md). Method, rules and
+limits: [`bench/README.md`](bench/README.md).
 
 ## Tests
 
 ```sh
 go test -race ./...
 golangci-lint run
+(cd bench && python3 -m unittest)
 ```

@@ -1,0 +1,20 @@
+{
+ "benchmark": "overhead-max-rate-loadweir",
+ "run": 3,
+ "conditions": {
+  "MODE": "max",
+  "CLIENTS": 50,
+  "seconds": 15,
+  "config": "algorithm: round_robin\nbackends:\n  - {id: s1, url: 'http://127.0.0.1:9001', weight: 1}\n"
+ },
+ "result": {
+  "requests": 282236,
+  "requests_per_second": 18815.733333333334,
+  "p50_ms": 2.521533,
+  "p95_ms": 5.21212275,
+  "p99_ms": 6.7504589500000005,
+  "max_ms": 36.822116,
+  "error_rate": 0,
+  "not_sent": 0
+ }
+}

@@ -1,0 +1,22 @@
+{
+ "benchmark": "failures-freeze-round_robin",
+ "run": 3,
+ "conditions": {
+  "rate": 300,
+  "seconds_before": 6,
+  "seconds_after": 20,
+  "config": "algorithm: round_robin\nbackends:\n  - {id: s1, url: 'http://127.0.0.1:9001', weight: 1}\n  - {id: s2, url: 'http://127.0.0.1:9002', weight: 1}\n  - {id: s3, url: 'http://127.0.0.1:9003', weight: 1}\n"
+ },
+ "result": {
+  "recovery_s": 7.0,
+  "marked_unhealthy_after_s": 6.953844308853149,
+  "retries": 698,
+  "requests_after_fault": 6061,
+  "failed_after_fault": 0,
+  "over_1s_total": 698,
+  "not_sent": 0,
+  "p95_before_ms": 21.572978,
+  "p95_limit_ms": 32.359467,
+  "max_after_ms": 10027.721088
+ }
+}

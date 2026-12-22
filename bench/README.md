@@ -1,7 +1,10 @@
 # Benchmarks
 
 `run.py` starts real processes, sends load with [k6](https://k6.io) and saves
-every run in `results/`. Tables: [`results/README.md`](results/README.md).
+every run in `results/`.
+
+Saved results: [`results/before`](results/before/README.md), from before the work on
+frozen servers. Its `machine.json` names the exact commit.
 
 ```sh
 python3 bench/run.py algorithms overhead failures scaleup
@@ -36,6 +39,15 @@ demo image to include Docker in `scaleup`.
 - "Not sent" counts requests that k6 was too busy to send. If it is not 0, the
   real load was lower than asked for.
 
+## Notes on the saved results
+
+- `algorithms-equal` is noisy: two of the three rounds had p99 up to 1.2 s and up
+  to 511 requests not sent, while the first round was clean for every algorithm.
+  Something else used the CPU, possibly progress checks made during the run. Do not
+  use these runs to rank the algorithms on equal servers.
+- In `algorithms-slow-heavy-round_robin`, 817 to 847 requests per run were not sent,
+  so the real load was about 545 requests/s and not 600.
+
 ## Limits
 
 - k6, the load balancer and the servers share one computer and compete for its CPU.
@@ -44,3 +56,7 @@ demo image to include Docker in `scaleup`.
   fast a real application would be.
 - Weighted round robin gets weights that match the slow server exactly. In real
   life someone has to know and update them.
+- The failure always comes at the same moment of the 2 s health check cycle, so the
+  freeze results agree more closely than they would in real life. By the settings
+  (every 2 s, 1 s timeout, 3 failures), detection takes between 5 and 7 s. These
+  runs are near the slow end.

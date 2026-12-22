@@ -1,0 +1,22 @@
+{
+ "benchmark": "failures-freeze-least_connections",
+ "run": 2,
+ "conditions": {
+  "rate": 300,
+  "seconds_before": 6,
+  "seconds_after": 20,
+  "config": "algorithm: least_connections\nbackends:\n  - {id: s1, url: 'http://127.0.0.1:9001', weight: 1}\n  - {id: s2, url: 'http://127.0.0.1:9002', weight: 1}\n  - {id: s3, url: 'http://127.0.0.1:9003', weight: 1}\n"
+ },
+ "result": {
+  "recovery_s": 0.0,
+  "marked_unhealthy_after_s": 6.9548656940460205,
+  "retries": 4,
+  "requests_after_fault": 6069,
+  "failed_after_fault": 0,
+  "over_1s_total": 4,
+  "not_sent": 0,
+  "p95_before_ms": 21.580964,
+  "p95_limit_ms": 32.371446,
+  "max_after_ms": 10021.549108
+ }
+}

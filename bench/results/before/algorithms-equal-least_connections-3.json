@@ -1,0 +1,20 @@
+{
+ "benchmark": "algorithms-equal-least_connections",
+ "run": 3,
+ "conditions": {
+  "rate": 900,
+  "s3_extra_delay_ms": 0,
+  "seconds": 15,
+  "config": "algorithm: least_connections\nbackends:\n  - {id: s1, url: 'http://127.0.0.1:9001', weight: 1}\n  - {id: s2, url: 'http://127.0.0.1:9002', weight: 1}\n  - {id: s3, url: 'http://127.0.0.1:9003', weight: 1}\n"
+ },
+ "result": {
+  "requests": 13501,
+  "requests_per_second": 900.0666666666667,
+  "p50_ms": 20.968907,
+  "p95_ms": 29.172752,
+  "p99_ms": 130.151415,
+  "max_ms": 267.45679,
+  "error_rate": 0,
+  "not_sent": 0
+ }
+}
